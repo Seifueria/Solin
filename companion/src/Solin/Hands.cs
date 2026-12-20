@@ -103,7 +103,7 @@ namespace Solin.Companion
         }
 
         private static IntPtr Key(string name) { return CFStringCreateWithCString(IntPtr.Zero, name, 0x08000100); }
-        private const uint LeftDown = 1, LeftUp = 2, Moved = 5, HidTap = 0;
+        private const uint LeftDown = 1, LeftUp = 2, Moved = 5, LeftDragged = 6, HidTap = 0;
 
         // Whether macOS lets her click for you (System Settings › Privacy & Security › Accessibility).
         internal static bool CanClick() { try { return OperatingSystem.IsMacOS() && CGPreflightPostEventAccess(); } catch (Exception) { return false; } }
@@ -127,6 +127,31 @@ namespace Solin.Companion
                 CFRelease(e);
                 await Task.Delay(type == Moved ? 60 : 40);
             }
+        }
+
+        // A left-button drag from one point to another in screen pixels, in even steps over about `seconds`.
+        internal static async Task Drag(PixelPoint from, PixelPoint to, double scaling, double seconds = 1.2)
+        {
+            if (!OperatingSystem.IsMacOS() || scaling <= 0) return;
+            void Post(uint type, double x, double y)
+            {
+                IntPtr e = CGEventCreateMouseEvent(IntPtr.Zero, type, new CGPoint { X = x / scaling, Y = y / scaling }, 0);
+                if (e == IntPtr.Zero) return;
+                CGEventPost(HidTap, e);
+                CFRelease(e);
+            }
+            Post(Moved, from.X, from.Y);
+            await Task.Delay(80);
+            Post(LeftDown, from.X, from.Y);
+            await Task.Delay(120);
+            int steps = Math.Max(4, (int)(seconds * 50));
+            for (int i = 1; i <= steps; i++)
+            {
+                Post(LeftDragged, from.X + (to.X - from.X) * (double)i / steps, from.Y + (to.Y - from.Y) * (double)i / steps);
+                await Task.Delay((int)(seconds * 1000 / steps));
+            }
+            await Task.Delay(120);
+            Post(LeftUp, to.X, to.Y);
         }
 
         // How she would open something: what to show you, the arguments for /usr/bin/open, and whether it would run code

@@ -100,6 +100,9 @@ namespace Solin.Companion
         private readonly DispatcherTimer scene = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
         private DateTime lastSpaceHop = DateTime.MinValue;
         private ulong spaceWas;
+        // The desktop on screen on her own display at the last check, and which display that was.
+        private ulong mineWas;
+        private string displayWas;
         // With two or more displays: how many checks in a row her window has been out of view.
         private int outOfView;
         private DateTime lastFront = DateTime.MinValue;
@@ -619,6 +622,101 @@ namespace Solin.Companion
                     }, TimeSpan.FromSeconds(5));
                 if (Environment.GetEnvironmentVariable("SOLIN_DEBUG_GLANCE") is "1" or "root")
                     DispatcherTimer.RunOnce(async () => { Console.WriteLine("[glance] looking; allowed " + ScreenShot.Allowed()); await Glance(now: true); Console.WriteLine("[glance] refused " + glanceRefused + " said: " + (bubble.IsVisible ? "yes" : "no") + " " + ScreenShot.LastError); }, TimeSpan.FromSeconds(6));
+                // Testing full screen with two displays, SOLIN_DEBUG_FULLSCREEN="word,word": a window of her own goes full screen
+                // on the other display and takes the focus (as when you click into a full-screen app), and whether she stays on
+                // screen is logged. "same": on her display instead (she goes over first). "hop": she hops over once the focus
+                // leaves it. "drag": she is moved over as a drag would move her. "watch": no window of her own; some other app goes
+                // full screen (started outside) and she is logged for 26 s ("ext": from the other display; "drag" at 9 s, and
+                // with "mouse" a real drag with the pointer).
+                string fullTest = Environment.GetEnvironmentVariable("SOLIN_DEBUG_FULLSCREEN");
+                if (!string.IsNullOrEmpty(fullTest))
+                    DispatcherTimer.RunOnce(async () =>
+                    {
+                        Screen here = sprite.Screens.ScreenFromPoint(sprite.ScreenCentre) ?? sprite.Screens.Primary;
+                        Screen other = null;
+                        foreach (Screen sc in sprite.Screens.All) if (!sc.Bounds.Equals(here.Bounds)) other = sc;
+                        if (other == null) { Console.WriteLine("[fs] only one display"); return; }
+                        // "same": she goes over to the other display first, and the app goes full screen on hers.
+                        if (fullTest.Contains("same"))
+                        {
+                            sprite.PutAt(sprite.StandingAt(new PixelPoint(other.WorkingArea.X + other.WorkingArea.Width / 2, other.WorkingArea.Bottom)));
+                            await Task.Delay(3000);
+                            Console.WriteLine("[fs] she is over on " + other.Bounds + ", showing " + sprite.Showing() + ", on " + string.Join(",", Spaces.SpacesOf(sprite)));
+                            (here, other) = (other, here);
+                        }
+                        Screen fsOn = fullTest.Contains("same") ? here : other;
+                        // "watch": another app goes full screen (made outside); she is just logged each second for 26 seconds, with
+                        // "ext" from over on the other display, and with "drag" dragged over to the display she isn't on at 9 s.
+                        if (fullTest.Contains("watch"))
+                        {
+                            if (fullTest.Contains("ext")) { sprite.PutAt(sprite.StandingAt(new PixelPoint(other.WorkingArea.X + other.WorkingArea.Width / 2, other.WorkingArea.Bottom))); (here, other) = (other, here); }
+                            for (int t = 1; t <= 26; t++)
+                            {
+                                await Task.Delay(1000);
+                                if (t == 9 && fullTest.Contains("drag"))
+                                {
+                                    PixelPoint from = sprite.Position, end = sprite.StandingAt(new PixelPoint(other.WorkingArea.X + other.WorkingArea.Width / 3, other.WorkingArea.Bottom));
+                                    if (fullTest.Contains("mouse"))
+                                    {
+                                        // A real drag with the mouse, from a spot on her art, so she is held as you would hold her.
+                                        double scale = sprite.Screens.Primary?.Scaling ?? 1;
+                                        PixelPoint grab = sprite.ScreenCentre;
+                                        for (int dy = 0; dy < Px(120) && !sprite.OpaqueAt(grab); dy += Px(6)) grab = new PixelPoint(sprite.ScreenCentre.X, sprite.ScreenCentre.Y + dy);
+                                        PixelPoint? mouseWas = Mouse.Position(scale);
+                                        Task dragging = Hands.Drag(grab, new PixelPoint(end.X + (grab.X - from.X), end.Y + (grab.Y - from.Y)), scale, 1.6);
+                                        while (!dragging.IsCompleted) { await Task.Delay(200); Console.WriteLine("[fs] mid-drag: held " + sprite.Holding + ", showing " + sprite.Showing() + ", on " + string.Join(",", Spaces.SpacesOf(sprite)) + ", her display's desktop " + Spaces.SpaceUnder(sprite) + ", centre " + sprite.ScreenCentre); }
+                                        if (mouseWas is PixelPoint back) Mouse.Warp(back, scale);
+                                    }
+                                    else
+                                        for (int step = 1; step <= 12; step++) { sprite.Position = new PixelPoint(from.X + (end.X - from.X) * step / 12, from.Y + (end.Y - from.Y) * step / 12); await Task.Delay(40); }
+                                    Console.WriteLine("[fs] dragged onto " + other.Bounds);
+                                }
+                                Console.WriteLine("[fs] " + t + "s: showing " + sprite.Showing() + ", on " + string.Join(",", Spaces.SpacesOf(sprite)) + ", her display's desktop " + Spaces.SpaceUnder(sprite) + ", active " + Spaces.ActiveSpace() + ", centre " + sprite.ScreenCentre);
+                            }
+                            return;
+                        }
+                        Window full = new Window { Width = 500, Height = 320, Title = "solin full-screen test", WindowStartupLocation = WindowStartupLocation.Manual, Background = new Avalonia.Media.SolidColorBrush(Avalonia.Media.Color.FromRgb(20, 22, 30)) };
+                        full.Content = new TextBlock { Text = "Solin full-screen test: closes by itself", Foreground = Avalonia.Media.Brushes.White, Margin = new Thickness(24) };
+                        full.Position = new PixelPoint(fsOn.WorkingArea.X + Px(120), fsOn.WorkingArea.Y + Px(120));
+                        full.Show();
+                        await Task.Delay(700);
+                        full.WindowState = WindowState.FullScreen;
+                        await Task.Delay(1800);
+                        Spaces.TakeKeyboard(full);
+                        void Log(string when) => Console.WriteLine("[fs] " + when + ": her window showing " + sprite.Showing() + ", on " + string.Join(",", Spaces.SpacesOf(sprite)) + ", her display's desktop " + Spaces.SpaceUnder(sprite) + ", active " + Spaces.ActiveSpace() + ", her centre " + sprite.ScreenCentre + ", test window " + full.WindowState);
+                        Log("full screen on " + fsOn.Bounds + ", her on " + here.Bounds);
+                        for (int i = 1; i <= 3; i++) { await Task.Delay(1000); Log(i + "s"); }
+                        // "hop": once the focus is back on another display (you working there; the test brings an app forward), she
+                        // hops onto the full-screen one by herself.
+                        if (fullTest.Contains("hop"))
+                        {
+                            ulong fullSpace = Spaces.ActiveSpace();
+                            for (int i = 0; i < 40 && Spaces.ActiveSpace() == fullSpace; i++) await Task.Delay(250);
+                            await Task.Delay(1500);
+                            Console.WriteLine("[fs] focus moved: active " + fullSpace + " -> " + Spaces.ActiveSpace() + "; hopping over: " + HopScreens());
+                            for (int i = 1; i <= 8; i++) { await Task.Delay(1000); Log("hopped, " + i + "s"); }
+                        }
+                        // "drag": put onto the full-screen display as a drag would, then back again.
+                        if (fullTest.Contains("drag"))
+                        {
+                            PixelPoint start = sprite.Position;
+                            Screen on = sprite.Screens.ScreenFromPoint(sprite.ScreenCentre);
+                            Screen to = on != null && on.Bounds.Equals(other.Bounds) ? here : other;
+                            for (int step = 1; step <= 12; step++)
+                            {
+                                PixelPoint end = sprite.StandingAt(new PixelPoint(to.WorkingArea.X + to.WorkingArea.Width / 3, to.WorkingArea.Bottom));
+                                sprite.Position = new PixelPoint(start.X + (end.X - start.X) * step / 12, start.Y + (end.Y - start.Y) * step / 12);
+                                await Task.Delay(40);
+                            }
+                            for (int i = 1; i <= 4; i++) { await Task.Delay(700); Log("dragged onto " + to.Bounds + ", " + (i * 0.7).ToString("0.0") + "s"); }
+                        }
+                        full.WindowState = WindowState.Normal;
+                        await Task.Delay(1800);
+                        Log("left full screen");
+                        full.Close();
+                        await Task.Delay(4000);
+                        Log("closed, 4s later");
+                    }, TimeSpan.FromSeconds(4));
                 // Testing antics without the brain: SOLIN_DEBUG_ANTIC="kind:what;kind:what", like "zap:Finder;point:1 400 300 | HERE",
                 // one every 8 seconds.
                 string antics = Environment.GetEnvironmentVariable("SOLIN_DEBUG_ANTIC");
@@ -775,7 +873,7 @@ namespace Solin.Companion
                     tray.Icon = new WindowIcon(icon);
                 NativeMenu menu = new NativeMenu();
                 NativeMenuItem show = new NativeMenuItem("Hide Solin");
-                show.Click += delegate { hidden = !hidden; if (hidden) { sprite.Hide(); bubble.Hide(); pill.Clear(); card.Dismiss(); } else { sprite.Show(); Spaces.ToActiveSpace(sprite); } show.Header = hidden ? "Show Solin" : "Hide Solin"; };
+                show.Click += delegate { hidden = !hidden; if (hidden) { sprite.Hide(); bubble.Hide(); pill.Clear(); card.Dismiss(); } else { sprite.Show(); Spaces.ToCurrentDesktop(sprite); } show.Header = hidden ? "Show Solin" : "Hide Solin"; };
                 NativeMenuItem bring = new NativeMenuItem("Bring here");
                 bring.Click += delegate { settingsActionBring(); };
                 NativeMenuItem awayTray = new NativeMenuItem("Put away / Bring out");
@@ -800,7 +898,7 @@ namespace Solin.Companion
             Screen screen = sprite.Screens.Primary;
             if (screen == null) return;
             PixelRect area = screen.WorkingArea;
-            if (hidden) { hidden = false; sprite.Show(); Spaces.ToActiveSpace(sprite); }
+            if (hidden) { hidden = false; sprite.Show(); Spaces.ToCurrentDesktop(sprite); }
             sfx.Play("zap");
             sprite.Teleport(sprite.StandingAt(new PixelPoint(area.X + area.Width / 2, area.Y + area.Height / 2 + Px(sprite.Height / 2))));
         }
@@ -821,31 +919,61 @@ namespace Solin.Companion
 
         private void SceneCheck()
         {
-            ulong space = Spaces.ActiveSpace();
             bool swiped;
-            if (space != 0)
+            bool debug = Environment.GetEnvironmentVariable("SOLIN_DEBUG_SPACES") == "1";
+            // The desktop on screen on her own display: it changes when you swipe there, or an app goes full screen there.
+            // With separate Spaces each display has its own, and the active one only says which display has the focus; so a
+            // full-screen app on your other display, or clicking over to it, is no reason for her to move.
+            ulong mine = Spaces.SpaceUnder(sprite, out string display);
+            if (mine != 0 && sprite.Holding)
             {
-                swiped = spaceWas != 0 && space != spaceWas;
-                spaceWas = space;
+                // Being dragged: carried onto each display's desktop as she crosses (see Spaces.Everywhere); no entrance, and
+                // nothing taken as a swipe until she's let go.
+                swiped = false;
+                outOfView = 0;
+            }
+            else if (mine != 0)
+            {
+                bool sameDisplay = display == displayWas;
+                displayWas = display;
+                // A swipe (or full screen) on her display left her on the old desktop: she follows, with her entrance. (Onto
+                // another display she is carried as she crosses; see Spaces.Everywhere.)
+                swiped = sameDisplay && mineWas != 0 && mine != mineWas && !Spaces.OnItsDisplaysSpace(sprite);
+                if (swiped && debug) Console.WriteLine("[space] " + DateTime.Now.ToString("HH:mm:ss.fff") + " her display's desktop " + mineWas + " -> " + mine + "; she is on " + string.Join(",", Spaces.SpacesOf(sprite)));
+                mineWas = mine;
+                // Out of view anyway for three seconds running (and not being held): carried to her display's desktop.
+                bool gone = sprite.IsVisible && !hidden && maskMode == null && !sprite.Holding && !sprite.Showing();
+                outOfView = gone ? outOfView + 1 : 0;
+                if (outOfView > 0 && outOfView % 20 == 0)
+                {
+                    swiped = true;
+                    if (debug) Console.WriteLine("[space] " + DateTime.Now.ToString("HH:mm:ss.fff") + " out of view; her display's desktop " + mine + ", she is on " + string.Join(",", Spaces.SpacesOf(sprite)));
+                }
             }
             else
             {
-                // Fallback when the desktop number cannot be read: most of the other windows changed at once.
-                System.Collections.Generic.HashSet<long> now = sprite.WindowIds();
-                int shared = 0;
-                foreach (long id in now) if (sceneWas.Contains(id)) shared++;
-                swiped = sceneWas.Count >= 2 && now.Count >= 1 && shared / (double)Math.Max(sceneWas.Count, now.Count) < 0.34;
-                sceneWas = now;
-            }
-            // With more than one display each has its own desktop, and clicking from one display to the other changes the
-            // active one with no swipe at all. So there she follows only when her own window has gone from view (a swipe on
-            // her display): two checks in a row, then again every few seconds if she is somehow still out of view.
-            if (space != 0 && sprite.Screens.All.Count > 1)
-            {
-                bool gone = sprite.IsVisible && !hidden && maskMode == null && !sprite.Showing();
-                outOfView = gone ? outOfView + 1 : 0;
-                swiped = outOfView % 20 == 2;
-                if (swiped && Environment.GetEnvironmentVariable("SOLIN_DEBUG_SPACES") == "1") Console.WriteLine("[space] " + DateTime.Now.ToString("HH:mm:ss.fff") + " out of view; active desktop " + space + "; window " + Spaces.Number(sprite) + " showing " + sprite.Showing() + " visible " + sprite.IsVisible);
+                // Can't read it per display: the old way, by the active desktop.
+                ulong space = Spaces.ActiveSpace();
+                if (space != 0)
+                {
+                    swiped = spaceWas != 0 && space != spaceWas;
+                    spaceWas = space;
+                }
+                else
+                {
+                    // Fallback when the desktop number cannot be read: most of the other windows changed at once.
+                    System.Collections.Generic.HashSet<long> now = sprite.WindowIds();
+                    int shared = 0;
+                    foreach (long id in now) if (sceneWas.Contains(id)) shared++;
+                    swiped = sceneWas.Count >= 2 && now.Count >= 1 && shared / (double)Math.Max(sceneWas.Count, now.Count) < 0.34;
+                    sceneWas = now;
+                }
+                if (space != 0 && sprite.Screens.All.Count > 1)
+                {
+                    bool gone = sprite.IsVisible && !hidden && maskMode == null && !sprite.Holding && !sprite.Showing();
+                    outOfView = gone ? outOfView + 1 : 0;
+                    swiped = outOfView % 20 == 2;
+                }
             }
             if (swiped && (DateTime.Now - lastSpaceHop).TotalSeconds > 0.6)
             {
@@ -864,7 +992,7 @@ namespace Solin.Companion
             bool showing = !hidden && maskMode == null && sprite.IsVisible;
             if (!showing) return;
             sprite.HideForEntrance();
-            Spaces.ToActiveSpace(sprite, how => { if (Environment.GetEnvironmentVariable("SOLIN_DEBUG_SPACES") == "1") Console.WriteLine("[space] " + DateTime.Now.ToString("HH:mm:ss.fff") + " carried: " + how); });
+            Spaces.ToCurrentDesktop(sprite, how => { if (Environment.GetEnvironmentVariable("SOLIN_DEBUG_SPACES") == "1") Console.WriteLine("[space] " + DateTime.Now.ToString("HH:mm:ss.fff") + " carried: " + how); });
             if (sprite.Asleep) { sprite.Arrive(0.6); return; }
             Screen screen = sprite.Screens.ScreenFromPoint(sprite.ScreenCentre) ?? sprite.Screens.Primary;
             PixelRect area = screen?.WorkingArea ?? new PixelRect(0, 0, 1200, 800);
@@ -1021,7 +1149,7 @@ namespace Solin.Companion
             sprite.Position = sprite.StandingAt(new PixelPoint(at.X, at.Y + Px(sprite.Height * 0.45)));
             sprite.HideForEntrance();
             sprite.Show();
-            Spaces.ToActiveSpace(sprite);
+            Spaces.ToCurrentDesktop(sprite);
             if (sprite.Asleep) sprite.Wake();
             sfx.Play("zap");
             DispatcherTimer.RunOnce(() => { sprite.Arrive(0.55); sprite.Jitter(0.5); }, TimeSpan.FromMilliseconds(160));
