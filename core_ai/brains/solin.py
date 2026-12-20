@@ -81,7 +81,9 @@ class SolinBrain:
         say = ("SAY: -" if quiet else
                "SAY: one short line reacting to it, under fifteen words, in your voice, like someone watching over their shoulder; "
                "or just - when it's not worth saying anything, because nothing much changed since you last looked or it isn't "
-               "interesting. Most glances, stay quiet.")
+               "interesting. Most glances, stay quiet. When you're told what they've been doing the last few minutes, or why "
+               "you're looking now, or given an earlier picture, react to what happened and what changed, not only the still "
+               "picture: that's what makes it feel like you were there.")
         do = ("DO: one tag that plays off what's on their screen, or just - for nothing. Most glances (about three in four), "
               "mess with them a little: a terminal narrating what they're up to, sitting on, zapping or possessing the window "
               "they're busy in, pointing at something funny, grabbing their cursor, the eye, hopping about. Vary it: not the same "

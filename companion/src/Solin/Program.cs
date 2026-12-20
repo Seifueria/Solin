@@ -95,6 +95,17 @@ namespace Solin.Companion
         private double watchEvery = 2;
         private DateTime nextGlance = DateTime.Now.AddMinutes(2);
         private readonly DispatcherTimer glanceTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(60) };
+        // What you've been doing, as the Mac tells it, and her replay of the last five minutes of your screens. Her reflexes
+        // run off the first; her glances take both along.
+        private readonly Timeline timeline = new Timeline();
+        private readonly DispatcherTimer replayTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+        private bool replayOn = true, replayForcedOff;
+        private System.Runtime.InteropServices.PosixSignalRegistration replayStop;
+        private DateTime lastReflex = DateTime.MinValue, lastSoonGlance = DateTime.MinValue, lastReflexAntic = DateTime.MinValue;
+        // Why she is about to look, when something happened that's worth it (said to her brain with the pictures).
+        private string glanceWhy;
+        // The card saying her brain is signed out: shown once a run; brainCard while it's up.
+        private bool brainCardShown, brainCard;
         // Which windows were on screen last look; a wholesale change means you swiped to another Space and she came along.
         private System.Collections.Generic.HashSet<long> sceneWas = new System.Collections.Generic.HashSet<long>();
         private readonly DispatcherTimer scene = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
@@ -189,7 +200,7 @@ namespace Solin.Companion
                 player = new MusicPlayer();
                 desktop.MainWindow = sprite;
                 Wire();
-                desktop.Exit += delegate { voice.Stop(); backend.Dispose(); launcher.Dispose(); };
+                desktop.Exit += delegate { voice.Stop(); backend.Dispose(); launcher.Dispose(); Replay.Clear(); };
             }
             base.OnFrameworkInitializationCompleted();
         }
@@ -408,6 +419,21 @@ namespace Solin.Companion
             skyTimer.Tick += delegate { IdleTurn(); };
             glanceTimer.Tick += async delegate { await Glance(); };
             glanceTimer.Start();
+            // Her replay starts empty; the timeline and her reflexes run from now on.
+            Replay.Clear();
+            // Emptied on the way out too: quit from her menu (above), or stopped by the system.
+            AppDomain.CurrentDomain.ProcessExit += delegate { Replay.Clear(); };
+            replayStop = System.Runtime.InteropServices.PosixSignalRegistration.Create(System.Runtime.InteropServices.PosixSignal.SIGTERM, delegate { Replay.Clear(); });
+            // Testing: SOLIN_REPLAY_EVERY=seconds between pictures (0: no replay).
+            if (double.TryParse(Environment.GetEnvironmentVariable("SOLIN_REPLAY_EVERY"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double every))
+            {
+                if (every <= 0) { replayForcedOff = true; replayOn = false; }
+                else replayTimer.Interval = TimeSpan.FromSeconds(every);
+            }
+            timeline.Happened += Reflex;
+            timeline.Start();
+            replayTimer.Tick += async delegate { await ReplayTick(); };
+            replayTimer.Start();
             // A chain of quick hops: the next one as soon as she lands, until it runs out.
             sprite.Landed += delegate
             {
@@ -465,6 +491,7 @@ namespace Solin.Companion
             quiet.Start();
             card.Acknowledged += delegate
             {
+                if (brainCard) { brainCard = false; return; }
                 if (clickPermissionCard) { clickPermissionCard = false; Hands.OpenClickPermission(); return; }
                 if (lookPermissionAsked) { lookPermissionAsked = false; ScreenShot.OpenPermissionPane(); return; }
                 NextTourCard();
@@ -1427,17 +1454,43 @@ namespace Solin.Companion
             }
             bool debug = Environment.GetEnvironmentVariable("SOLIN_DEBUG_GLANCE") is "1" or "root";
             BackendClient.Reply? got = null;
+            ScreenShot.Shot earlier = null;
+            double earlierAgo = 0;
             try
             {
                 // Debugging: keep a copy of what she saw.
                 string keep = Environment.GetEnvironmentVariable("SOLIN_DEBUG_KEEP_SHOT");
                 if (!string.IsNullOrEmpty(keep)) System.IO.File.Copy(shots[0].Path, keep, true);
                 sprite.Flourish("look");
-                got = await backend.Remark(shots, handsOn);
+                // What led up to this: the last few minutes from the Mac, why she's looking now if something prompted it, and
+                // from her replay the earlier picture of this screen most unlike it now.
+                string story = timeline.Story();
+                string why = glanceWhy;
+                glanceWhy = null;
+                double unlike = 0;
+                Replay.Frame then = replayOn ? Replay.Earlier(shots[0].Area, TimeSpan.FromSeconds(40), out unlike) : null;
+                if (then != null)
+                {
+                    string copy = System.IO.Path.Combine(ScreenShot.Folder, "earlier-" + DateTime.Now.ToString("HHmmssfff") + ".jpg");
+                    System.IO.File.Copy(then.Path, copy, true);
+                    earlier = new ScreenShot.Shot { Path = copy, Area = then.Area, W = then.W, H = then.H };
+                    earlierAgo = (DateTime.Now - then.At).TotalSeconds;
+                }
+                if (debug) Console.WriteLine("[glance] why: " + (why ?? "(on the clock)") + "; earlier picture: " + (then == null ? "none" : Timeline.Span(earlierAgo) + " ago, " + (unlike * 100).ToString("0") + "% different") + "\n[glance] story:\n" + story);
+                System.Diagnostics.Stopwatch took = System.Diagnostics.Stopwatch.StartNew();
+                got = await backend.Remark(shots, handsOn, story, earlier, earlierAgo, why);
+                if (debug) Console.WriteLine("[glance] brain took " + took.ElapsedMilliseconds + " ms");
             }
             catch (Exception e) { if (debug) Console.WriteLine("[glance] failed: " + e.Message); }
-            finally { foreach (ScreenShot.Shot s in shots) ScreenShot.Forget(s.Path); }
-            if (debug) Console.WriteLine("[glance] said \"" + (got?.Visible ?? "") + "\" did " + (got.HasValue ? string.Join(", ", got.Value.Actions) : "nothing"));
+            finally { foreach (ScreenShot.Shot s in shots) ScreenShot.Forget(s.Path); if (earlier != null) ScreenShot.Forget(earlier.Path); }
+            if (debug) Console.WriteLine("[glance] said \"" + (got?.Visible ?? "") + "\" did " + (got.HasValue ? string.Join(", ", got.Value.Actions) : "nothing") + (backend.RemarkError != null ? "; brain failed: " + backend.RemarkError : ""));
+            // Her brain is signed out of Claude: every glance comes back empty, so she says so once (until she's restarted).
+            string failed = backend.RemarkError ?? "";
+            if (!brainCardShown && System.Text.RegularExpressions.Regex.IsMatch(failed, "authenticat|log ?in|logged|oauth|session expired", System.Text.RegularExpressions.RegexOptions.IgnoreCase) && !card.IsVisible)
+            {
+                brainCardShown = brainCard = true;
+                card.Show("claude", "BRAIN", Card.Red, "My brain's signed out of Claude.", "I can't think until you sign in again: open Terminal, run claude, then type /login.", null, "GOT IT", 45);
+            }
             if (!got.HasValue) return;
             BackendClient.Reply line = got.Value;
             bool terminal = false;
@@ -1457,6 +1510,106 @@ namespace Solin.Companion
                 if (!string.IsNullOrWhiteSpace(line.Visible)) await Task.Delay(1200);
                 await Act(line.Actions, shots, own: true);
             }
+        }
+
+        // Her replay: a picture of each screen every few seconds while you're at the Mac and she may watch your screen; none
+        // while she's hidden, something private is in front, or you've been still for a minute.
+        private async Task ReplayTick()
+        {
+            if (replayForcedOff || !replayOn || !watchScreen || glanceRefused || hidden || timeline.Private || timeline.Away) return;
+            double? idle = Mouse.IdleSeconds();
+            if (!idle.HasValue || idle.Value > 60 || !ScreenShot.Allowed()) return;
+            double scale = sprite.Screens.Primary?.Scaling ?? 1;
+            System.Collections.Generic.List<PixelRect> areas = new System.Collections.Generic.List<PixelRect>();
+            foreach (Screen screen in sprite.Screens.All) areas.Add(screen.Bounds);
+            await Replay.Take(areas, scale, timeline.App, (amount, area) => timeline.ScreenChanged(amount, area));
+        }
+
+        // Something worth a proper look happened: she glances in a few seconds, told why. Not more than once every ninety
+        // seconds this way; her usual glances go on as before.
+        private void SoonGlance(string why)
+        {
+            if (!watchScreen || glanceRefused || (DateTime.Now - lastSoonGlance).TotalSeconds < 90) return;
+            lastSoonGlance = DateTime.Now;
+            glanceWhy = why;
+            double wait = 3 + pick.NextDouble() * 4;
+            nextGlance = DateTime.Now.AddSeconds(wait);
+            if (timeline.Debug) Console.WriteLine("[reflex] glance in " + wait.ToString("0.0") + "s: " + why);
+            DispatcherTimer.RunOnce(async () => await Glance(), TimeSpan.FromSeconds(wait + 0.2));
+        }
+
+        // Her reflexes: the moment the Mac says something happened she shows it, no brain involved, mostly in her body and
+        // now and then with an antic. Trouble in a window, you coming back, a long stretch in one app or flicking between
+        // apps also get a proper look a few seconds later. One reflex every few seconds at most, none while she's busy.
+        private void Reflex(Timeline.Event e)
+        {
+            DateTime now = DateTime.Now;
+            switch (e.Kind)
+            {
+                case Timeline.Kind.Error: SoonGlance("a window in " + e.App + " just got a title that looks like trouble: \"" + e.Text + "\""); break;
+                case Timeline.Kind.Back when e.Seconds >= 180: SoonGlance("they just came back to the Mac after " + Timeline.Span(e.Seconds) + " away"); break;
+                case Timeline.Kind.Stretch: SoonGlance("they've been in " + e.App + " for " + Timeline.Span(e.Seconds) + " straight"); break;
+                case Timeline.Kind.Switching: if (pick.NextDouble() < 0.5) SoonGlance("they're flicking between apps fast (" + e.Text + ")"); break;
+            }
+            bool busy = hidden || maskMode != null || thinking || runCard.Waiting || emote.Running || possess.Running || sky.Running || wake.IsVisible
+                || grab.IsVisible || typer.IsVisible || pointer.IsVisible || sprite.Holding;
+            if (busy || (now - lastReflex).TotalSeconds < 3.5) return;
+            string did = null;
+            switch (e.Kind)
+            {
+                case Timeline.Kind.App:
+                    // Now and then (mischief) she goes and sits on the app you went to; more often she points it out or looks.
+                    if (mischief && !sprite.Asleep && (now - lastReflexAntic).TotalSeconds > 90 && pick.NextDouble() < 0.12 && Antic("sit", e.App, null)) { lastReflexAntic = now; did = "sat on " + e.App; }
+                    else if (pick.NextDouble() < 0.35 && LookToward(e.App)) did = "pointed at " + e.App;
+                    else if (pick.NextDouble() < 0.25 && !sprite.Asleep) { sprite.Flourish("look"); did = "looked round"; }
+                    break;
+                case Timeline.Kind.Title:
+                    if (!sprite.Asleep && pick.NextDouble() < 0.2) { sprite.Flourish("cock"); did = "cocked her head"; }
+                    break;
+                case Timeline.Kind.Error:
+                    if (sprite.Asleep) sprite.Wake();
+                    sprite.React("jolt");
+                    sprite.Jitter(0.35);
+                    sfx.Play("buzz");
+                    did = "flinched";
+                    break;
+                case Timeline.Kind.Typed:
+                    // A long burst of typing ends: she perks up.
+                    if (!sprite.Asleep && e.Seconds >= 20 && pick.NextDouble() < 0.5) { sprite.Flourish("cock"); did = "perked up"; }
+                    break;
+                case Timeline.Kind.Away:
+                    if (!sprite.Asleep && pick.NextDouble() < 0.6) { sprite.Flourish("look"); did = "looked round for you"; }
+                    break;
+                case Timeline.Kind.Back:
+                    if (sprite.Asleep) { sprite.Wake(); sfx.Play("soft"); did = "woke up"; }
+                    else { sprite.Flourish("hop"); sfx.Play("blip"); did = "hopped"; }
+                    break;
+                case Timeline.Kind.Switching:
+                    if (!sprite.Asleep) { sprite.Flourish("spin"); did = "spun round, dizzy"; }
+                    break;
+                case Timeline.Kind.Change:
+                    // A big change that wasn't you switching apps (a window opening, a render, a page loading).
+                    if (!sprite.Asleep && timeline.InApp > 4 && pick.NextDouble() < 0.25) { sprite.React("dip"); sprite.Flourish("look"); did = "noticed the screen change"; }
+                    break;
+                case Timeline.Kind.Private:
+                    if (!sprite.Asleep && pick.NextDouble() < 0.6) { sprite.React("dip"); did = "looked away"; }
+                    break;
+            }
+            if (did == null) return;
+            lastReflex = now;
+            if (timeline.Debug) Console.WriteLine("[reflex] " + now.ToString("HH:mm:ss") + " " + e.Kind + " -> " + did);
+        }
+
+        // She turns and points at an app's front window for a moment.
+        private bool LookToward(string app)
+        {
+            if (sprite.Aim.HasValue || pointer.IsVisible || sprite.Asleep || sprite.Seated) return false;
+            System.Collections.Generic.List<PixelRect> windows = sprite.WindowsOf(app);
+            if (windows.Count == 0) return false;
+            PixelPoint at = windows[0].Center;
+            sprite.Aim = at;
+            DispatcherTimer.RunOnce(() => { if (sprite.Aim == at) sprite.Aim = null; }, TimeSpan.FromSeconds(1.4));
+            return true;
         }
 
         // A teleport to somewhere on the floor of her screen.
@@ -1528,6 +1681,9 @@ namespace Solin.Companion
             if (c.TryGetProperty("hands", out System.Text.Json.JsonElement ha)) handsOn = ha.ValueKind != System.Text.Json.JsonValueKind.False;
             if (c.TryGetProperty("watch_screen", out System.Text.Json.JsonElement ws)) watchScreen = ws.ValueKind != System.Text.Json.JsonValueKind.False;
             if (c.TryGetProperty("watch_every_min", out System.Text.Json.JsonElement we) && we.ValueKind == System.Text.Json.JsonValueKind.Number) watchEvery = Math.Max(1, we.GetDouble());
+            if (c.TryGetProperty("replay", out System.Text.Json.JsonElement rp)) replayOn = rp.ValueKind != System.Text.Json.JsonValueKind.False;
+            if (replayForcedOff) replayOn = false;
+            if (!replayOn || !watchScreen) Replay.Clear();
             if (c.TryGetProperty("sleep_after_min", out System.Text.Json.JsonElement sl)) SleepAfter = sl.GetDouble() * 60;
             if (c.TryGetProperty("break_after_min", out System.Text.Json.JsonElement br)) BreakAfter = br.GetDouble() * 60;
             if (c.TryGetProperty("size", out System.Text.Json.JsonElement sz)) sprite.Resize(sz.GetString() == "mini" ? SpriteWindow.MiniSize : SpriteWindow.FullSize);
@@ -1820,7 +1976,7 @@ namespace Solin.Companion
                     }
                     else if (asked) fx.Sparks(8);
                 }
-                BackendClient.Reply reply = await backend.Chat(text, null, null, 1, handsOn, shots, looking);
+                BackendClient.Reply reply = await backend.Chat(text, null, null, 1, handsOn, shots, looking, watchScreen ? timeline.Story() : null);
                 if (shots != null) foreach (ScreenShot.Shot s in shots) ScreenShot.Forget(s.Path);
                 thinking = false;
                 chat.Thinking(false);
