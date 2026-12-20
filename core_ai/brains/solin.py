@@ -88,7 +88,8 @@ class SolinBrain:
               "mess with them a little: a terminal narrating what they're up to, sitting on, zapping or possessing the window "
               "they're busy in, pointing at something funny, grabbing their cursor, the eye, hopping about. Vary it: not the same "
               "antic as at your last glance. " + ("Shove their window now and then, open or click something now and then, and run "
-              "something only rarely. " if hands else "") + "Never anything that could spoil their work.")
+              "something only rarely. When Roblox Studio has just shown an error, you may highlight the culprit with studio "
+              "select or leave a line on it with studio print, as well as saying something to them. " if hands else "") + "Never anything that could spoil their work.")
         ask = ("(You just glanced at their screen; the pictures are attached. Answer in exactly three lines:\n"
                "SAW: what they're doing, plainly, in under twelve words.\n" + say + "\n" + do + "\nNo emoji.)")
         msgs = persona.history(self.mem, limit=6) + [{"role": "user", "content": ask}]
