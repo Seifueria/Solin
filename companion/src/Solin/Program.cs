@@ -131,6 +131,14 @@ namespace Solin.Companion
         private bool handsOn = true;
         // Opening, clicking or running on her own, from a glance: not more often than every 2 minutes.
         private DateTime nextOwnHands = DateTime.MinValue;
+
+        // While you're away: after AwayAfter seconds without a key or the mouse she has the Mac to herself and plays with it
+        // every half minute to a minute (a glance where she does one or two bolder things, or one of her antics), up to
+        // eight times, until she gets sleepy. SOLIN_DEBUG_AWAY=seconds: away after that long, and plays come quicker.
+        private double AwayAfter = 75;
+        private DateTime nextPlay = DateTime.MinValue;
+        private int playsThisSpell;
+        private bool playing, writing;
         private bool clickPermissionAsked, clickPermissionCard;
         private static readonly (string title, string line)[] Tour =
         {
@@ -432,6 +440,9 @@ namespace Solin.Companion
             }
             timeline.Happened += Reflex;
             timeline.Start();
+            if (double.TryParse(Environment.GetEnvironmentVariable("SOLIN_DEBUG_AWAY"), out double awayAfter)) AwayAfter = awayAfter;
+            string testWrite = Environment.GetEnvironmentVariable("SOLIN_DEBUG_WRITE");
+            if (!string.IsNullOrEmpty(testWrite)) DispatcherTimer.RunOnce(async () => await WriteFor(testWrite.Replace("\\n", "\n"), own: true), TimeSpan.FromSeconds(8));
             backend.StudioEvent += (kind, place, text) => Dispatcher.UIThread.Post(() => timeline.Studio(kind, place, text));
             replayTimer.Tick += async delegate { await ReplayTick(); };
             replayTimer.Start();
@@ -1081,7 +1092,7 @@ namespace Solin.Companion
         // app: one of that app's windows if it has one showing, else any.
         private bool Possess(bool asked = false, string app = null)
         {
-            bool busy = hidden || thinking || sprite.Asleep || possess.Running || sky.Running || (agentState == "working" || agentState == "needs_you");
+            bool busy = hidden || thinking || sprite.Asleep || possess.Running || sky.Running || agentState == "needs_you";
             if (busy && !asked) return false;
             if (hidden || possess.Running) return false;
             if (sprite.Seated && (app == null || (sprite.SeatBounds is PixelRect seated && sprite.WindowsOf(app).Contains(seated)))) { BeginPossession(); return true; }
@@ -1137,7 +1148,7 @@ namespace Solin.Companion
         // "heart" (over the whole screen). Played from the references folder when it is there.
         private bool PlayEmote(string name, bool asked = false)
         {
-            bool busy = hidden || maskMode != null || emote.Running || possess.Running || sky.Running || (agentState == "working" || agentState == "needs_you");
+            bool busy = hidden || maskMode != null || emote.Running || possess.Running || sky.Running || agentState == "needs_you";
             if ((busy && !asked) || hidden || emote.Running || !EmoteWindow.Available(name)) return false;
             if (name == "chair" && (sprite.Seated || sprite.Floating)) return false;
             PixelPoint foot = new PixelPoint(sprite.ScreenCentre.X, sprite.ScreenCentre.Y + Px(sprite.BodySize * 0.49));
@@ -1232,7 +1243,7 @@ namespace Solin.Companion
 
         private bool Stargaze(bool asked = false)
         {
-            bool busy = hidden || thinking || sprite.Asleep || sky.Running || bubble.IsVisible || card.IsVisible || (agentState == "working" || agentState == "needs_you");
+            bool busy = hidden || thinking || sprite.Asleep || sky.Running || bubble.IsVisible || card.IsVisible || agentState == "needs_you";
             if (busy && !asked) return false;
             if (hidden || sky.Running) return false;
             sfx.Play("soft");
@@ -1241,10 +1252,119 @@ namespace Solin.Companion
             return true;
         }
 
+        // Once a second from Presence: while you're away (and the screen isn't locked or asleep, and nothing private is up),
+        // now and then she plays.
+        private void AwayTick(double idle)
+        {
+            if (idle < AwayAfter) { if (idle < 5) playsThisSpell = 0; return; }
+            if (idle >= SleepAfter - 20 || playing || writing || DateTime.Now < nextPlay || playsThisSpell >= 8) return;
+            bool busy = hidden || maskMode != null || thinking || runCard.Waiting || sprite.Asleep || bubble.IsVisible || card.IsVisible || typer.IsVisible
+                || emote.Running || possess.Running || sky.Running || wake.IsVisible || grab.IsVisible || pointer.IsVisible || sprite.Holding || agentState == "needs_you";
+            if (busy || timeline.Private || Timeline.Locked()) return;
+            bool rush = Environment.GetEnvironmentVariable("SOLIN_DEBUG_AWAY") != null;
+            nextPlay = DateTime.Now.AddSeconds(rush ? 15 + pick.NextDouble() * 10 : 35 + pick.NextDouble() * 40);
+            playsThisSpell++;
+            bool look = watchScreen && !glanceRefused && ScreenShot.Allowed() && pick.NextDouble() < 0.6;
+            if (timeline.Debug || rush) Console.WriteLine("[away] " + DateTime.Now.ToString("HH:mm:ss") + " away " + Timeline.Span(idle) + ", play " + playsThisSpell + ": " + (look ? "a look and a go" : "an antic"));
+            if (look) _ = Play();
+            else IdleTurn(sure: true);
+        }
+
+        private async Task Play()
+        {
+            playing = true;
+            try { await Glance(now: true, play: true); }
+            catch (Exception e) { Console.WriteLine("[away] play failed: " + e.Message); }
+            finally { playing = false; }
+        }
+
+        // She opens a fresh note of hers in TextEdit (Documents › Solin Notes) and types it out letter by letter, beside it.
+        // The keys go to TextEdit's process alone, never to whatever else is in front. She stops when TextEdit stops being in
+        // front, and, when it was her own idea, the moment you touch the Mac.
+        private async Task WriteFor(string text, bool own)
+        {
+            text = (text ?? "").Replace("\r", "").Trim();
+            if (writing || text.Length == 0) return;
+            if (text.Length > 600) text = text.Substring(0, 600);
+            bool debug = Environment.GetEnvironmentVariable("SOLIN_DEBUG_HANDS") == "1";
+            if (!Hands.CanClick()) { Console.WriteLine("[hands] write: no Accessibility, so no typing"); return; }
+            writing = true;
+            string file = null, stopped = null;
+            int typed = 0;
+            try
+            {
+                string folder = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Solin Notes");
+                System.IO.Directory.CreateDirectory(folder);
+                file = System.IO.Path.Combine(folder, "from Solin " + DateTime.Now.ToString("yyyy-MM-dd HH.mm.ss") + ".txt");
+                System.IO.File.WriteAllText(file, "");
+                System.Diagnostics.ProcessStartInfo start = new System.Diagnostics.ProcessStartInfo("/usr/bin/open") { UseShellExecute = false };
+                start.ArgumentList.Add("-a");
+                start.ArgumentList.Add("TextEdit");
+                start.ArgumentList.Add(file);
+                System.Diagnostics.Process.Start(start)?.Dispose();
+                // TextEdit in front with it, then a moment for the window to settle.
+                int pid = 0;
+                for (int i = 0; i < 50 && pid == 0; i++)
+                {
+                    await Task.Delay(150);
+                    (string name, int id) = Timeline.FrontApp();
+                    if (name == "TextEdit") pid = id;
+                }
+                if (pid == 0) { stopped = "TextEdit didn't come up"; return; }
+                await Task.Delay(700);
+                // Over to it, if it opened on another screen, and turned toward it while she types.
+                System.Collections.Generic.List<PixelRect> windows = sprite.WindowsOf("TextEdit");
+                if (windows.Count > 0)
+                {
+                    TimeSpan over = ComeOver(windows[0]);
+                    if (over > TimeSpan.Zero) await Task.Delay(over);
+                    if (OnMyScreen(windows[0]) && !sprite.Seated) sprite.Aim = windows[0].Center;
+                }
+                sfx.Play("soft");
+                pill.Say("writing you a note…", 0, "SOLIN");
+                if (debug) Console.WriteLine("[hands] writing; idle " + (Mouse.IdleSeconds()?.ToString("0.0") ?? "?") + " s");
+                for (int i = 0; i < text.Length; i++)
+                {
+                    // Her own idea: you touching the Mac ends it. (Her keys go to TextEdit alone and don't count as you.)
+                    if (own && Mouse.IdleSeconds() is double idle && idle < 1.0) { stopped = "you came back"; break; }
+                    if (i % 3 == 0 && Timeline.FrontApp().pid != pid) { stopped = "TextEdit isn't in front any more"; break; }
+                    char c = text[i];
+                    if (c == '\n') Hands.KeyInto(pid, 36);
+                    else
+                    {
+                        // Now and then a slip of the finger, put right.
+                        if (char.IsLetter(c) && pick.NextDouble() < 0.025)
+                        {
+                            Hands.TypeInto(pid, ((char)('a' + pick.Next(26))).ToString());
+                            await Task.Delay(160 + pick.Next(180));
+                            Hands.KeyInto(pid, 51);
+                            await Task.Delay(120 + pick.Next(120));
+                        }
+                        if (char.IsHighSurrogate(c) && i + 1 < text.Length) { Hands.TypeInto(pid, text.Substring(i, 2)); i++; }
+                        else Hands.TypeInto(pid, c.ToString());
+                    }
+                    typed++;
+                    await Task.Delay(c is '.' or ',' or '!' or '?' or '\n' ? 220 + pick.Next(320) : 45 + pick.Next(85));
+                }
+                if (debug) Console.WriteLine("[hands] wrote; idle " + (Mouse.IdleSeconds()?.ToString("0.0") ?? "?") + " s");
+            }
+            catch (Exception e) { stopped = e.Message; }
+            finally
+            {
+                writing = false;
+                sprite.Aim = null;
+                pill.Clear();
+                // Nothing typed: no empty note left behind.
+                if (typed == 0 && file != null) { try { if (new System.IO.FileInfo(file).Length == 0) System.IO.File.Delete(file); } catch (Exception) { } }
+                Console.WriteLine("[hands] write: " + typed + " of " + text.Length + " letters" + (file != null ? " into " + System.IO.Path.GetFileName(file) : "") + (stopped != null ? " (stopped: " + stopped + ")" : ""));
+            }
+        }
+
         // Left alone, she keeps herself busy. Every half minute, if nothing else is going on, she may do one thing, picked by
         // weight: stargaze (more at night), an emote, climb into a window, teleport onto one or somewhere new, open the eye,
         // lie down or sit up, nap, put herself away, or go small for a while. Her own spells end by themselves.
-        private void IdleTurn()
+        // sure: no roll for whether she does anything this time (while you're away, when she plays).
+        private void IdleTurn(bool sure = false)
         {
             DateTime now = DateTime.Now;
             bool rush = Environment.GetEnvironmentVariable("SOLIN_DEBUG_IDLE") == "1";
@@ -1256,9 +1376,10 @@ namespace Solin.Companion
             // Testing one action: a Claude session at work (the one running the test, usually) does not hold her back.
             bool forced = rush && !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("SOLIN_DEBUG_IDLE_ONLY"));
             bool busy = hidden || maskMode != null || thinking || runCard.Waiting || sprite.Asleep || bubble.IsVisible || (card.IsVisible && !forced) || emote.Running || possess.Running
-                || sky.Running || wake.IsVisible || grab.IsVisible || typer.IsVisible || (chat.IsVisible && chat.IsActive) || (!forced && (agentState == "working" || agentState == "needs_you"));
+                || sky.Running || wake.IsVisible || grab.IsVisible || typer.IsVisible || (chat.IsVisible && chat.IsActive) || (!forced && agentState == "needs_you");
             if (rush && busy) Console.WriteLine("[idle] busy");
-            if (busy || (!rush && pick.NextDouble() > 0.45 + (mischief ? 0.15 : 0) + sprite.Wanderlust * 0.5)) return;
+            // While a Claude session is at work she's a little less restless (she's watching it), not still.
+            if (busy || (!rush && !sure && pick.NextDouble() > 0.45 + (mischief ? 0.15 : 0) + sprite.Wanderlust * 0.5 - (agentState == "working" ? 0.15 : 0))) return;
             int hour = now.Hour;
             bool night = hour >= 20 || hour < 6;
             System.Collections.Generic.List<(double weight, string what, Func<bool> act)> options = new System.Collections.Generic.List<(double, string, Func<bool>)>
@@ -1275,10 +1396,10 @@ namespace Solin.Companion
                 (mischief ? 3.0 : 0, "zapwin", ZapWindow),
                 (mischief && handsOn && Hands.CanMove() ? 2.2 : 0, "shove", ShoveSomething),
                 (1.0, "eye", IdleEye),
-                (sprite.Seated ? 1.5 : 0, "lie", () => { if (sprite.Lying) sprite.SitUp(); else sprite.LieDown(); return true; }),
-                (0.8, "nap", () => { sprite.Sleep(); napUntil = now.AddSeconds(60 + pick.NextDouble() * 120); return sprite.Asleep; }),
-                (1.5, "away", () => { ToMask("away"); selfAwayUntil = now.AddSeconds(60 + pick.NextDouble() * 90); return true; }),
-                (sprite.Mini ? 0 : 2.2, "mini", () => { SetMini(true, self: true); selfMiniUntil = now.AddMinutes(2 + pick.NextDouble() * 4); return true; }),
+                (sprite.Seated && !sure ? 1.5 : 0, "lie", () => { if (sprite.Lying) sprite.SitUp(); else sprite.LieDown(); return true; }),
+                (sure ? 0 : 0.8, "nap", () => { sprite.Sleep(); napUntil = now.AddSeconds(60 + pick.NextDouble() * 120); return sprite.Asleep; }),
+                (sure ? 0 : 1.5, "away", () => { ToMask("away"); selfAwayUntil = now.AddSeconds(60 + pick.NextDouble() * 90); return true; }),
+                (sprite.Mini || sure ? 0 : 2.2, "mini", () => { SetMini(true, self: true); selfMiniUntil = now.AddMinutes(2 + pick.NextDouble() * 4); return true; }),
             };
             string only = Environment.GetEnvironmentVariable("SOLIN_DEBUG_IDLE_ONLY");
             if (rush && !string.IsNullOrEmpty(only)) options.RemoveAll(o => Array.IndexOf(only.Split(','), o.what) < 0);
@@ -1451,7 +1572,7 @@ namespace Solin.Companion
         // Now and then, while you are at the Mac and she is free, a look at your screens: maybe a short line about it, and
         // now and then something she does off the back of it, like living in there (an antic; with hands, sometimes an open
         // or a click, rarely a run, which still asks).
-        private async Task Glance(bool now = false)
+        private async Task Glance(bool now = false, bool play = false)
         {
             if (!now && (!watchScreen || glanceRefused || DateTime.Now < nextGlance)) return;
             double? idle = Mouse.IdleSeconds();
@@ -1498,7 +1619,8 @@ namespace Solin.Companion
                 }
                 if (debug) Console.WriteLine("[glance] why: " + (why ?? "(on the clock)") + "; earlier picture: " + (then == null ? "none" : Timeline.Span(earlierAgo) + " ago, " + (unlike * 100).ToString("0") + "% different") + "\n[glance] story:\n" + story);
                 System.Diagnostics.Stopwatch took = System.Diagnostics.Stopwatch.StartNew();
-                got = await backend.Remark(shots, handsOn, story, earlier, earlierAgo, why);
+                if (debug && play) Console.WriteLine("[glance] playing while they're away");
+                got = await backend.Remark(shots, handsOn, story, earlier, earlierAgo, why, play);
                 if (debug) Console.WriteLine("[glance] brain took " + took.ElapsedMilliseconds + " ms");
             }
             catch (Exception e) { if (debug) Console.WriteLine("[glance] failed: " + e.Message); }
@@ -1759,6 +1881,8 @@ namespace Solin.Companion
             if (replayForcedOff) replayOn = false;
             if (!replayOn || !watchScreen) Replay.Clear();
             if (c.TryGetProperty("sleep_after_min", out System.Text.Json.JsonElement sl)) SleepAfter = sl.GetDouble() * 60;
+            // Testing away play: she stays up for it.
+            if (Environment.GetEnvironmentVariable("SOLIN_DEBUG_AWAY") != null) SleepAfter = Math.Max(SleepAfter, 30 * 60);
             if (c.TryGetProperty("break_after_min", out System.Text.Json.JsonElement br)) BreakAfter = br.GetDouble() * 60;
             if (c.TryGetProperty("size", out System.Text.Json.JsonElement sz)) sprite.Resize(sz.GetString() == "mini" ? SpriteWindow.MiniSize : SpriteWindow.FullSize);
             // Open at login: on by default from the app, since that is the point of the app; the setting can turn it off.
@@ -1851,6 +1975,7 @@ namespace Solin.Companion
             double? idle = Mouse.IdleSeconds();
             if (!idle.HasValue) return;
             if (idle.Value >= PauseIs) activeSeconds = 0; else activeSeconds += 1;
+            AwayTick(idle.Value);
             if (!sprite.Asleep && idle.Value >= SleepAfter && agentState != "working" && agentState != "needs_you")
             {
                 sprite.Sleep();
@@ -2093,7 +2218,7 @@ namespace Solin.Companion
         {
             foreach ((string kind, string what) in actions)
             {
-                if (kind != "open" && kind != "click" && kind != "run" && kind != "shove")
+                if (kind != "open" && kind != "click" && kind != "run" && kind != "shove" && kind != "write")
                 {
                     bool did = false;
                     try { did = Antic(kind, what, shots); } catch (Exception e) { Console.WriteLine("[antic] " + kind + " failed: " + e.Message); }
@@ -2105,7 +2230,7 @@ namespace Solin.Companion
                 if (own && kind != "shove")
                 {
                     if (DateTime.Now < nextOwnHands && Environment.GetEnvironmentVariable("SOLIN_DEBUG_IDLE") != "1") { Console.WriteLine("[hands] " + kind + " skipped, too soon after the last"); continue; }
-                    nextOwnHands = DateTime.Now.AddMinutes(2);
+                    nextOwnHands = DateTime.Now.AddMinutes(playing ? 0.5 : 2);
                 }
                 if (Environment.GetEnvironmentVariable("SOLIN_DEBUG_HANDS") == "1") Console.WriteLine("[hands] " + kind + " " + what + (own ? " (own)" : ""));
                 // Testing: say what she would do and do none of it.
@@ -2130,6 +2255,7 @@ namespace Solin.Companion
                         case "open": await OpenFor(what); break;
                         case "click": await ClickFor(what, shots, own); break;
                         case "run": await RunFor(what); break;
+                        case "write": await WriteFor(what, own); break;
                         case "shove": { Spot spot = sprite.FrontSpotOf(what); if (spot != null) await Shove(spot); break; }
                     }
                 }

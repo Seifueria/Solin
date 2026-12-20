@@ -466,7 +466,7 @@ def remark():
                     "on that last picture.")
     quiet = bool(recent_remarks) and time.time() - recent_remarks[-1][0] < REMARK_GAP
     try:
-        visible, mood, seen, actions = brain.remark(image, context, quiet=quiet, hands=hands)
+        visible, mood, seen, actions = brain.remark(image, context, quiet=quiet, hands=hands, play=bool(data.get("play")))
     except Exception as failure:  # noqa: BLE001
         print(f"[companion_api] remark failed: {failure}", file=sys.stderr)
         return jsonify({"visible": None, "actions": [], "error": str(failure)[:300]})

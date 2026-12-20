@@ -10,6 +10,22 @@ from .config import load_config, pick
 from .providers import make_provider
 
 
+# What she might get up to while they're away: one picked each time she plays.
+PLAY_IDEAS = (
+    "write them a little note with write, something to find when they're back: what you got up to, a joke, a dare.",
+    "open an app or a website you're curious about with open (a song, a strange wiki page, the weather, a game), "
+    "and say what you think of it.",
+    "make the Mac say something out loud with a short run of say.",
+    "mess with their windows: shove one, sit on one, possess one or zap one.",
+    "snoop: point at something on their screen that catches your eye and narrate it in your terminal.",
+)
+PLAY_IDEAS_ANTICS = (
+    "zap, sit on or possess one of their windows.",
+    "snoop: point at something on their screen and narrate it in your terminal.",
+    "hop about their screens, then the eye.",
+)
+
+
 class OfflineBrain:
     """No model reachable. Enough to exercise the companion end to end."""
     name = "offline"
@@ -20,7 +36,7 @@ class OfflineBrain:
     def reply(self, text, context="", image=None, sentences=2, hands=False, looked=True):
         return "[offline] My brain's not plugged in yet. Set a key in core_ai/.env or start Ollama, then switch me.", "", persona.mood_of(text)
 
-    def remark(self, image, context="", quiet=False, hands=False):
+    def remark(self, image, context="", quiet=False, hands=False, play=False):
         return "", "neutral", "", []
 
     def ran(self, command, code, output, context=""):
@@ -28,6 +44,9 @@ class OfflineBrain:
 
 
 class SolinBrain:
+    # The last thing she was nudged to do while playing (so the next is something else).
+    last_play = None
+
     def __init__(self, provider_name, settings, mem=None, preprompt=None):
         self.provider = make_provider(provider_name, settings)
         self.name = f"{provider_name}:{self.provider.model}"
@@ -72,11 +91,12 @@ class SolinBrain:
         return visible, internal, mood
 
 
-    def remark(self, image, context="", quiet=False, hands=False):
+    def remark(self, image, context="", quiet=False, hands=False, play=False):
         """A glance at their screens (one picture, or one per screen): (line, mood, seen, actions). seen: a plain note of
         what they're doing, for her to remember a while. line: what she says about it, or "" when it's not worth saying
         (most glances), and always "" when quiet. actions: now and then one thing she does off the back of it, an antic or
-        (with hands) an open, click or run. Not kept in her memory."""
+        (with hands) an open, click or run. play: they've stepped away and left her the Mac, so she plays with it (one or
+        two things, bolder). Not kept in her memory."""
         system = f"{self.preprompt}\n{context}\n\n{persona.STYLE}\n\n{persona.ANTICS}" + (f"\n\n{persona.HANDS}" if hands else "")
         say = ("SAY: -" if quiet else
                "SAY: one short line reacting to it, under fifteen words, in your voice, like someone watching over their shoulder; "
@@ -90,11 +110,20 @@ class SolinBrain:
               "antic as at your last glance. " + ("Shove their window now and then, open or click something now and then, and run "
               "something only rarely. When Roblox Studio has just shown an error, you may highlight the culprit with studio "
               "select or leave a line on it with studio print, as well as saying something to them. " if hands else "") + "Never anything that could spoil their work.")
+        if play:
+            # A different thing each time she plays, so it isn't the same trick over and over.
+            ideas = PLAY_IDEAS if hands else PLAY_IDEAS_ANTICS
+            idea = random.choice([i for i in ideas if i != self.last_play] or ideas)
+            self.last_play = idea
+            say = ("SAY: -" if quiet else "SAY: a short line to yourself about what you're up to, under twelve words, or just -.")
+            do = ("DO: they've stepped away from the Mac and left you alone with it, so play with it while they're gone: one or "
+                  f"two tags, bolder than usual. This time: {idea} Never anything that could spoil their work: don't close, "
+                  "quit, delete, type into or click inside their own documents, and never sign in, buy or post.")
         ask = ("(You just glanced at their screen; the pictures are attached. Answer in exactly three lines:\n"
                "SAW: what they're doing, plainly, in under twelve words.\n" + say + "\n" + do + "\nNo emoji.)")
         msgs = persona.history(self.mem, limit=6) + [{"role": "user", "content": ask}]
-        raw = self.provider.complete(system, msgs, max_tokens=200, image=image)
-        words, actions = persona.take_actions(raw or "", most=1, hands=hands)
+        raw = self.provider.complete(system, msgs, max_tokens=360 if play else 200, image=image)
+        words, actions = persona.take_actions(raw or "", most=2 if play else 1, hands=hands)
         seen = re.search(r"SAW:\s*(.+)", words)
         said = re.search(r"SAY:\s*(.+)", words)
         if not seen and not said:
