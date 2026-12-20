@@ -89,6 +89,10 @@ namespace Solin.Companion
         // she may also open, click or run. The pictures are the caller's to delete.
         // story: what they've been doing the last few minutes, from the Mac itself; earlier: a picture of the first screen
         // from her replay, earlierAgo seconds old, to compare with; why: what prompted this glance, if anything did.
+        // Roblox Studio, from the backend's own connection to it: (kind, place, text), kind one of open, close, play, stop,
+        // error, warning. Raised on a background task.
+        internal event Action<string, string, string> StudioEvent;
+
         // Why the last glance got nothing from her brain, when it failed (an expired Claude login, say); null when it didn't.
         internal string RemarkError;
 
@@ -265,6 +269,9 @@ namespace Solin.Companion
                             break;
                         case "speaking": Speaking?.Invoke(root.GetProperty("on").GetBoolean()); break;
                         case "settings": SettingsChanged?.Invoke(root.GetProperty("companion").Clone()); break;
+                        case "studio":
+                            StudioEvent?.Invoke(root.GetProperty("kind").GetString(), root.GetProperty("place").GetString(), root.TryGetProperty("text", out JsonElement st) && st.ValueKind == JsonValueKind.String ? st.GetString() : "");
+                            break;
                         case "agent": AgentEvent?.Invoke(root.Clone()); AgentChanged?.Invoke(root.GetProperty("state").GetString(), root.TryGetProperty("detail", out JsonElement d) ? d.GetString() : ""); break;
                     }
                 }

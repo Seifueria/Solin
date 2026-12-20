@@ -207,6 +207,7 @@ def chat():
     if seen:
         context += "\nWhat you've noticed them doing lately, from glances at their screen: " + "; ".join(seen)
     context += story_lines(data)
+    context += studio.lines(hands=bool(data.get("hands")))
     image = data.get("image")
     if image and not (isinstance(image, str) and os.path.isfile(image) and image.lower().endswith((".jpg", ".jpeg", ".png"))):
         image = None
@@ -251,6 +252,7 @@ def chat():
     broadcast("reply", {"session_id": sid, "visible": visible, "mood": s["mood"], "origin": data.get("origin")})
     # Her antics always; open, click and run only with hands (the brain drops them otherwise).
     actions = list(getattr(brain, "last_actions", None) or []) if not error else []
+    studio.act(actions, bool(data.get("hands")))
     return jsonify({"visible": visible, "internal": internal, "mood": s["mood"], "trust": s["trust"], "audio": audio, "error": error, "actions": actions})
 
 
@@ -358,6 +360,13 @@ def reminder_ticker():
 
 threading.Thread(target=reminder_ticker, daemon=True).start()
 
+# Roblox Studio through its own connection, while it's open: events for her reflexes, state and errors for her context.
+from server.studio import Studio  # noqa: E402
+
+studio = Studio(lambda kind, place, text: broadcast("studio", {"kind": kind, "place": place, "text": text}))
+if os.environ.get("SOLIN_STUDIO", "1") != "0":
+    studio.start()
+
 
 @app.get("/history")
 def history():
@@ -440,6 +449,7 @@ def remark():
     if seen_before:
         context += "\nWhat you saw at your last glances, oldest first: " + "; ".join(seen_before)
     context += story_lines(data)
+    context += studio.lines(hands=hands)
     why = plain(data.get("why"), 300)
     if why:
         context += f"\nWhy you're looking right now: {why}."
@@ -461,6 +471,7 @@ def remark():
         print(f"[companion_api] remark failed: {failure}", file=sys.stderr)
         return jsonify({"visible": None, "actions": [], "error": str(failure)[:300]})
     actions = on_current(actions, len(shots))
+    studio.act(actions, hands)
     if seen or actions:
         # What she did about it goes with the note, so chat knows she did it.
         did = "; you did " + ", ".join(f"{a['kind']} {a['what'][:60]}" for a in actions) if actions else ""

@@ -13,7 +13,7 @@ namespace Solin.Companion
     // (macOS secure input) or a password manager is in front: those minutes show as "something private".
     internal sealed class Timeline
     {
-        internal enum Kind { App, Title, Typed, Away, Back, Switching, Error, Stretch, Change, Private }
+        internal enum Kind { App, Title, Typed, Away, Back, Switching, Error, Stretch, Change, Private, Studio }
 
         internal sealed class Event
         {
@@ -85,6 +85,13 @@ namespace Solin.Companion
 
         internal void Start() { if (OperatingSystem.IsMacOS()) tick.Start(); }
         internal void Stop() { tick.Stop(); }
+
+        // From the backend's connection to Roblox Studio: something happened in a place (kind: open, close, play, stop, error,
+        // warning). The event's App is the place, its Text "kind: what".
+        internal void Studio(string kind, string place, string text)
+        {
+            Emit(Kind.Studio, place, kind + (string.IsNullOrEmpty(text) ? "" : ": " + text), 0);
+        }
 
         // From her replay: how much one screen changed since its last picture (0 to 1). A big change counts at most every
         // twenty seconds (text streaming in a window changes it every few), a near-total one (a new app full screen) always.
@@ -232,6 +239,7 @@ namespace Solin.Companion
                     Kind.Stretch => "been in " + e.App + " for " + Span(e.Seconds) + " straight",
                     Kind.Change => "the screen changed a lot",
                     Kind.Private => "something private came up (" + e.Text + "); you didn't look",
+                    Kind.Studio => StudioLine(e),
                     _ => null,
                 };
                 if (line == null) continue;
@@ -245,6 +253,25 @@ namespace Solin.Companion
             string text = (lines.Count > 0 ? string.Join("\n", lines) + "\n" : "") + state;
             return text.Length > 1400 ? text.Substring(text.Length - 1400) : text;
         }
+
+        private static string StudioLine(Event e)
+        {
+            string kind = e.Text.Split(':')[0], what = e.Text.Length > kind.Length + 2 ? e.Text.Substring(kind.Length + 2) : "";
+            if (what.Length > 120) what = what.Substring(0, 120) + "…";
+            return kind switch
+            {
+                "open" => "opened " + e.App + " in Roblox Studio",
+                "close" => "closed " + e.App + " in Roblox Studio",
+                "play" => "started a playtest of " + e.App + " in Roblox Studio",
+                "stop" => "stopped playtesting " + e.App,
+                "error" => "Roblox Studio's Output in " + e.App + " showed an error: \"" + what + "\"",
+                "warning" => "a warning in " + e.App + "'s Output: \"" + what + "\"",
+                _ => "something in Roblox Studio (" + e.Text + ")",
+            };
+        }
+
+        // The kind of a Studio event: open, close, play, stop, error or warning.
+        internal static string StudioKind(Event e) { return e.Kind == Kind.Studio ? e.Text.Split(':')[0] : null; }
 
         internal static string Span(double seconds)
         {

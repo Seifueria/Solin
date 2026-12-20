@@ -432,6 +432,7 @@ namespace Solin.Companion
             }
             timeline.Happened += Reflex;
             timeline.Start();
+            backend.StudioEvent += (kind, place, text) => Dispatcher.UIThread.Post(() => timeline.Studio(kind, place, text));
             replayTimer.Tick += async delegate { await ReplayTick(); };
             replayTimer.Start();
             // A chain of quick hops: the next one as soon as she lands, until it runs out.
@@ -1535,7 +1536,16 @@ namespace Solin.Companion
             double wait = 3 + pick.NextDouble() * 4;
             nextGlance = DateTime.Now.AddSeconds(wait);
             if (timeline.Debug) Console.WriteLine("[reflex] glance in " + wait.ToString("0.0") + "s: " + why);
-            DispatcherTimer.RunOnce(async () => await Glance(), TimeSpan.FromSeconds(wait + 0.2));
+            // If she's busy then (still talking, say), she tries again every few seconds for half a minute; glancing clears why.
+            DispatcherTimer.RunOnce(async () =>
+            {
+                for (int i = 0; i < 10 && glanceWhy == why; i++)
+                {
+                    await Glance();
+                    if (glanceWhy != why) break;
+                    await Task.Delay(3000);
+                }
+            }, TimeSpan.FromSeconds(wait + 0.2));
         }
 
         // Her reflexes: the moment the Mac says something happened she shows it, no brain involved, mostly in her body and
@@ -1550,6 +1560,12 @@ namespace Solin.Companion
                 case Timeline.Kind.Back when e.Seconds >= 180: SoonGlance("they just came back to the Mac after " + Timeline.Span(e.Seconds) + " away"); break;
                 case Timeline.Kind.Stretch: SoonGlance("they've been in " + e.App + " for " + Timeline.Span(e.Seconds) + " straight"); break;
                 case Timeline.Kind.Switching: if (pick.NextDouble() < 0.5) SoonGlance("they're flicking between apps fast (" + e.Text + ")"); break;
+                case Timeline.Kind.Studio when Timeline.StudioKind(e) == "error":
+                    SoonGlance("Roblox Studio's Output in " + e.App + " just showed an error: \"" + e.Text.Substring("error: ".Length) + "\"");
+                    break;
+                case Timeline.Kind.Studio when Timeline.StudioKind(e) == "stop" && pick.NextDouble() < 0.4:
+                    SoonGlance("they just stopped a playtest of " + e.App + " in Roblox Studio");
+                    break;
             }
             bool busy = hidden || maskMode != null || thinking || runCard.Waiting || emote.Running || possess.Running || sky.Running || wake.IsVisible
                 || grab.IsVisible || typer.IsVisible || pointer.IsVisible || sprite.Holding;
@@ -1593,6 +1609,34 @@ namespace Solin.Companion
                     break;
                 case Timeline.Kind.Private:
                     if (!sprite.Asleep && pick.NextDouble() < 0.6) { sprite.React("dip"); did = "looked away"; }
+                    break;
+                case Timeline.Kind.Studio:
+                    switch (Timeline.StudioKind(e))
+                    {
+                        case "play":
+                            // A playtest starting: she's excited for it.
+                            if (sprite.Asleep) sprite.Wake();
+                            sprite.Flourish("hop");
+                            sfx.Play("chime");
+                            did = "hopped for the playtest";
+                            break;
+                        case "stop":
+                            if (!sprite.Asleep) { sprite.Flourish("look"); did = "looked up as the playtest ended"; }
+                            break;
+                        case "error":
+                            if (sprite.Asleep) sprite.Wake();
+                            sprite.React("jolt");
+                            sprite.Jitter(0.35);
+                            sfx.Play("buzz");
+                            did = "flinched at the Studio error";
+                            break;
+                        case "warning":
+                            if (!sprite.Asleep && pick.NextDouble() < 0.3) { sprite.Flourish("cock"); did = "cocked her head at a warning"; }
+                            break;
+                        case "open":
+                            if (LookToward("RobloxStudio")) did = "pointed at Studio";
+                            break;
+                    }
                     break;
             }
             if (did == null) return;
@@ -2106,6 +2150,11 @@ namespace Solin.Companion
                     return mischief && TugCursor();
                 case "eye":
                     return !wake.IsVisible && IdleEye();
+                case "studio":
+                    // The backend does it in Studio itself (highlights something, or writes in its Output); she turns to it.
+                    if (!LookToward("RobloxStudio")) sprite.Flourish("cock");
+                    sfx.Play("blip");
+                    return true;
                 case "emote":
                     return PlayEmote(what.IndexOf("chair", StringComparison.OrdinalIgnoreCase) >= 0 ? "chair" : "heart", asked: true);
             }

@@ -46,7 +46,7 @@ ANTICS = """You live inside their computer and you're a bit of a gremlin in ther
 Name apps as their menu bar does (Blender, Google Chrome, Finder, Claude). At most one antic at a time. In chat too, now and then do one unasked when it fits."""
 
 # Tags that touch their Mac (only with hands on); the rest are her antics, which only move her and draw on screen.
-HANDS_KINDS = ("open", "click", "run", "shove")
+HANDS_KINDS = ("open", "click", "run", "shove", "studio")
 KINDS = HANDS_KINDS + ("zap", "sit", "possess", "point", "terminal", "hop", "tug", "eye", "emote")
 
 # An action tag in a reply: <open>…</open>, <zap>…</zap> and the rest.
