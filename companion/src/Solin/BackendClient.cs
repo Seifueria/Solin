@@ -87,11 +87,18 @@ namespace Solin.Companion
         // A glance at your screens (one picture each, the one with your cursor first): maybe a short line about what you're
         // doing (Visible is "" when she keeps quiet) and now and then one thing she does about it; null when neither. hands:
         // she may also open, click or run. The pictures are the caller's to delete.
-        internal async Task<Reply?> Remark(List<ScreenShot.Shot> shots, bool hands)
+        // story: what they've been doing the last few minutes, from the Mac itself; earlier: a picture of the first screen
+        // from her replay, earlierAgo seconds old, to compare with; why: what prompted this glance, if anything did.
+        // Why the last glance got nothing from her brain, when it failed (an expired Claude login, say); null when it didn't.
+        internal string RemarkError;
+
+        internal async Task<Reply?> Remark(List<ScreenShot.Shot> shots, bool hands, string story = null, ScreenShot.Shot earlier = null, double earlierAgo = 0, string why = null)
         {
-            using (JsonDocument doc = JsonDocument.Parse(await Post("/remark", new { session_id = sessionId, shots = ShotsBody(shots), hands })))
+            object before = earlier == null ? null : new { path = earlier.Path, w = earlier.W, h = earlier.H, ago = (int)Math.Round(earlierAgo) };
+            using (JsonDocument doc = JsonDocument.Parse(await Post("/remark", new { session_id = sessionId, shots = ShotsBody(shots), hands, story, earlier = before, why })))
             {
                 JsonElement root = doc.RootElement;
+                RemarkError = root.TryGetProperty("error", out JsonElement er) && er.ValueKind == JsonValueKind.String ? er.GetString() : null;
                 List<(string, string)> actions = ActionsOf(root);
                 bool said = root.TryGetProperty("visible", out JsonElement v) && v.ValueKind == JsonValueKind.String;
                 if (!said && actions.Count == 0) return null;
@@ -104,12 +111,13 @@ namespace Solin.Companion
         // screens: how many screens the image shows side by side. hands: she may ask to open, click or run things; shots:
         // one picture per screen for clicking, the screen with the mouse first (sent instead of image).
         // look: they asked her to look (otherwise any picture is just so she knows what they are doing).
-        internal async Task<Reply> Chat(string text, bool? speak = null, string image = null, int screens = 1, bool hands = false, List<ScreenShot.Shot> shots = null, bool look = false)
+        // story: what they've been doing the last few minutes, from the Mac itself (null when she isn't watching).
+        internal async Task<Reply> Chat(string text, bool? speak = null, string image = null, int screens = 1, bool hands = false, List<ScreenShot.Shot> shots = null, bool look = false, string story = null)
         {
             object body = ShotsBody(shots);
             string json = speak.HasValue
-                ? await Post("/chat", new { session_id = sessionId, origin, text, speak = speak.Value, image, screens, hands, shots = body, look })
-                : await Post("/chat", new { session_id = sessionId, origin, text, image, screens, hands, shots = body, look });
+                ? await Post("/chat", new { session_id = sessionId, origin, text, speak = speak.Value, image, screens, hands, shots = body, look, story })
+                : await Post("/chat", new { session_id = sessionId, origin, text, image, screens, hands, shots = body, look, story });
             using (JsonDocument doc = JsonDocument.Parse(json))
             {
                 JsonElement root = doc.RootElement;

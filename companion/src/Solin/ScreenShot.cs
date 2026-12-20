@@ -11,7 +11,7 @@ namespace Solin.Companion
     // Shrunk before it goes to her brain, deleted after.
     internal static class ScreenShot
     {
-        private static readonly string Folder = Path.Combine(Path.GetTempPath(), "solin-look");
+        internal static readonly string Folder = Path.Combine(Path.GetTempPath(), "solin-look");
 
         internal static string LastError;
 

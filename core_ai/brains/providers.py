@@ -135,7 +135,13 @@ class ClaudeCli(Provider):
         with tempfile.TemporaryDirectory() as empty:
             done = subprocess.run(args, input=prompt, capture_output=True, text=True, timeout=180, cwd=empty, env=quiet)
         if done.returncode != 0:
-            raise RuntimeError("claude exited %d: %s" % (done.returncode, done.stderr.strip()[:300]))
+            # Newer Claude Code exits 1 on a failed call (an expired login, say) with the reason in its JSON, not stderr.
+            reason = done.stderr.strip()
+            try:
+                reason = str(json.loads(done.stdout).get("result") or reason)
+            except (ValueError, AttributeError):
+                pass
+            raise RuntimeError("claude exited %d: %s" % (done.returncode, reason[:300]))
         try:
             out = json.loads(done.stdout)
         except ValueError:
