@@ -1326,6 +1326,7 @@ namespace Solin.Companion
             double scale = sprite.Screens.Primary?.Scaling ?? 1;
             PixelPoint? start = Mouse.Position(scale);
             if (!start.HasValue) return false;
+            if (!OnMyScreen(new PixelRect(start.Value.X, start.Value.Y, 1, 1))) return false;
             PixelPoint hand = sprite.HandScreen;
             double dx = hand.X - start.Value.X, dy = hand.Y - start.Value.Y, dist = Math.Sqrt(dx * dx + dy * dy);
             if (dist < Px(80)) return false;
@@ -1379,7 +1380,15 @@ namespace Solin.Companion
         {
             System.Collections.Generic.List<PixelRect> windows = sprite.OtherWindows();
             if (windows.Count == 0) return false;
-            System.Collections.Generic.List<PixelRect> pool = windows.GetRange(0, Math.Min(5, windows.Count));
+            System.Collections.Generic.List<PixelRect> mine = windows.FindAll(OnMyScreen);
+            if (mine.Count == 0)
+            {
+                // None here: over to another screen, beside one of its windows, and zap that one.
+                PixelRect target = windows[pick.Next(Math.Min(5, windows.Count))];
+                DispatcherTimer.RunOnce(() => Zap(new System.Collections.Generic.List<PixelRect> { target }, 1), ComeOver(target));
+                return true;
+            }
+            System.Collections.Generic.List<PixelRect> pool = mine.GetRange(0, Math.Min(5, mine.Count));
             for (int i = pool.Count - 1; i > 0; i--) { int j = pick.Next(i + 1); (pool[i], pool[j]) = (pool[j], pool[i]); }
             Zap(pool, Math.Min(pool.Count, pick.NextDouble() < 0.4 ? 2 + pick.Next(2) : 1));
             return true;
@@ -1395,6 +1404,15 @@ namespace Solin.Companion
             if (Environment.GetEnvironmentVariable("SOLIN_DEBUG_HANDS") == "1") Console.WriteLine("[antic] zapping " + app + " window " + target + " of " + windows.Count);
             DispatcherTimer.RunOnce(() => Zap(new System.Collections.Generic.List<PixelRect> { target }, 1), ComeOver(target));
             return true;
+        }
+
+        // Whether this is on the screen she's on. Her arm and her pointer line never reach across to another screen: with
+        // the displays arranged as they are, a line from one to the other runs through the gap between them.
+        private bool OnMyScreen(PixelRect target)
+        {
+            Screen there = sprite.Screens.ScreenFromPoint(target.Center);
+            Screen here = sprite.Screens.ScreenFromPoint(sprite.ScreenCentre);
+            return there != null && here != null && here.Bounds.Equals(there.Bounds);
         }
 
         // Before pointing at something on another of your screens she teleports onto that screen, beside it (one window
@@ -1420,6 +1438,7 @@ namespace Solin.Companion
                 PixelRect target = pool[n];
                 DispatcherTimer.RunOnce(() =>
                 {
+                    if (Environment.GetEnvironmentVariable("SOLIN_DEBUG_SCREENS") == "1") Console.WriteLine("[screens] zap " + target + (OnMyScreen(target) ? " on her screen" : " ON ANOTHER SCREEN"));
                     sfx.Play(n == 0 ? "zap" : "buzz");
                     sprite.Jitter(0.25);
                     frameFx.Race(target, 1.1);
@@ -1660,7 +1679,7 @@ namespace Solin.Companion
         {
             if (sprite.Aim.HasValue || pointer.IsVisible || sprite.Asleep || sprite.Seated) return false;
             System.Collections.Generic.List<PixelRect> windows = sprite.WindowsOf(app);
-            if (windows.Count == 0) return false;
+            if (windows.Count == 0 || !OnMyScreen(windows[0])) return false;
             PixelPoint at = windows[0].Center;
             sprite.Aim = at;
             DispatcherTimer.RunOnce(() => { if (sprite.Aim == at) sprite.Aim = null; }, TimeSpan.FromSeconds(1.4));
@@ -1873,7 +1892,7 @@ namespace Solin.Companion
                     pill.Say(string.IsNullOrEmpty(detail) ? "claude is working" : detail);
                     if (fresh) { sprite.React("dip"); card.Dismiss(); pointer.Stop(); }
                     // A new message to Claude: a quick point at the window it went to.
-                    if (fresh && detail == "reading what you asked" && sprite.WindowOf(ClaudeHomes).HasValue && !hidden)
+                    if (fresh && detail == "reading what you asked" && sprite.WindowOf(ClaudeHomes) is PixelRect claudeWindow && OnMyScreen(claudeWindow) && !hidden)
                     {
                         pointer.Point(() => sprite.HandScreen, () => sprite.WindowOf(ClaudeHomes), false);
                         DispatcherTimer.RunOnce(() => { if (agentState != "needs_you") pointer.Stop(); }, TimeSpan.FromSeconds(3));
@@ -1899,7 +1918,8 @@ namespace Solin.Companion
                         PixelPoint? at = Mouse.Position(sprite.Screens.Primary?.Scaling ?? 1);
                         // Already clear of the window: usually she stays and points from where she is, for a long arrow.
                         // Otherwise often a far corner on the roomier side rather than right against the window.
-                        bool clear = home.HasValue && Clear(home.Value);
+                        // (Staying only counts on the same screen: from another one her arrow would run through the gap.)
+                        bool clear = home.HasValue && OnMyScreen(home.Value) && Clear(home.Value);
                         bool stay = clear && pick.NextDouble() < 0.75;
                         PixelPoint? beside = stay || !home.HasValue ? null : pick.NextDouble() < 0.6 ? Far(home.Value) ?? Beside(home.Value, at) : Beside(home.Value, at);
                         if (PointerWindow.Debug) Console.WriteLine("[place] at " + sprite.ScreenCentre + " clear=" + clear + " stay=" + stay + " to " + beside);
@@ -2295,6 +2315,8 @@ namespace Solin.Companion
             PixelPoint? before = Mouse.Position(scale);
             sfx.Play("zap");
             PixelRect spot = new PixelRect(target.X - Px(14), target.Y - Px(14), Px(28), Px(28));
+            TimeSpan over = ComeOver(spot);
+            if (over > TimeSpan.Zero) await Task.Delay(over);
             pointer.Point(() => sprite.HandScreen, () => spot, true, "CLICK");
             await Task.Delay(1300);
             PixelPoint? now = Mouse.Position(scale);
