@@ -30,6 +30,10 @@ namespace Solin.Companion
         [DllImport(CoreGraphics)] private static extern bool CGRequestPostEventAccess();
         [DllImport(CoreGraphics)] private static extern IntPtr CGEventCreateMouseEvent(IntPtr source, uint type, CGPoint at, uint button);
         [DllImport(CoreGraphics)] private static extern void CGEventPost(uint tap, IntPtr evt);
+        [DllImport(CoreGraphics)] private static extern IntPtr CGEventCreateKeyboardEvent(IntPtr source, ushort key, [MarshalAs(UnmanagedType.I1)] bool down);
+        [DllImport(CoreGraphics)] private static extern void CGEventKeyboardSetUnicodeString(IntPtr evt, nuint length, ushort[] text);
+        [DllImport(CoreGraphics)] private static extern void CGEventPostToPid(int pid, IntPtr evt);
+
         [DllImport(CoreFoundation)] private static extern void CFRelease(IntPtr cf);
         // Moving other apps' windows (her shove) goes through Accessibility, the same permission as clicking.
         private const string AppServices = "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices";
@@ -106,6 +110,38 @@ namespace Solin.Companion
         private const uint LeftDown = 1, LeftUp = 2, Moved = 5, LeftDragged = 6, HidTap = 0;
 
         // Whether macOS lets her click for you (System Settings › Privacy & Security › Accessibility).
+        // Types a letter (or a few) straight into one app's process, not wherever the focus happens to be, so it can't land
+        // in another app if you switch while she's typing.
+        internal static void TypeInto(int pid, string text)
+        {
+            if (!OperatingSystem.IsMacOS() || string.IsNullOrEmpty(text)) return;
+            ushort[] units = new ushort[text.Length];
+            for (int i = 0; i < text.Length; i++) units[i] = text[i];
+            foreach (bool down in new[] { true, false })
+            {
+                IntPtr e = CGEventCreateKeyboardEvent(IntPtr.Zero, 0, down);
+                if (e == IntPtr.Zero) return;
+                CGEventKeyboardSetUnicodeString(e, (nuint)units.Length, units);
+                Mouse.Own(key: true);
+                CGEventPostToPid(pid, e);
+                CFRelease(e);
+            }
+        }
+
+        // A key by its code into one app's process: 36 is Return, 51 Delete.
+        internal static void KeyInto(int pid, ushort key)
+        {
+            if (!OperatingSystem.IsMacOS()) return;
+            foreach (bool down in new[] { true, false })
+            {
+                IntPtr e = CGEventCreateKeyboardEvent(IntPtr.Zero, key, down);
+                if (e == IntPtr.Zero) return;
+                Mouse.Own(key: true);
+                CGEventPostToPid(pid, e);
+                CFRelease(e);
+            }
+        }
+
         internal static bool CanClick() { try { return OperatingSystem.IsMacOS() && CGPreflightPostEventAccess(); } catch (Exception) { return false; } }
 
         // Asks macOS in her own name, which also lists her under Accessibility; you turn her on there.
@@ -123,6 +159,7 @@ namespace Solin.Companion
             {
                 IntPtr e = CGEventCreateMouseEvent(IntPtr.Zero, type, p, 0);
                 if (e == IntPtr.Zero) return;
+                Mouse.Own(key: false);
                 CGEventPost(HidTap, e);
                 CFRelease(e);
                 await Task.Delay(type == Moved ? 60 : 40);
@@ -137,6 +174,7 @@ namespace Solin.Companion
             {
                 IntPtr e = CGEventCreateMouseEvent(IntPtr.Zero, type, new CGPoint { X = x / scaling, Y = y / scaling }, 0);
                 if (e == IntPtr.Zero) return;
+                Mouse.Own(key: false);
                 CGEventPost(HidTap, e);
                 CFRelease(e);
             }

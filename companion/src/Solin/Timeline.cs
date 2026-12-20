@@ -32,8 +32,13 @@ namespace Solin.Companion
         [DllImport(ObjC)] private static extern IntPtr sel_registerName(string name);
         [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern IntPtr Send(IntPtr target, IntPtr selector);
         [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern int SendInt(IntPtr target, IntPtr selector);
-        [DllImport(Graphics)] private static extern double CGEventSourceSecondsSinceLastEventType(int state, uint type);
         [DllImport(Carbon)] [return: MarshalAs(UnmanagedType.I1)] private static extern bool IsSecureEventInputEnabled();
+        [DllImport(Graphics)] private static extern IntPtr CGSessionCopyCurrentDictionary();
+        [DllImport(Graphics)] private static extern uint CGMainDisplayID();
+        [DllImport(Graphics)] private static extern int CGDisplayIsAsleep(uint display);
+        [DllImport(CoreFoundation)] [return: MarshalAs(UnmanagedType.I1)] private static extern bool CFDictionaryContainsKey(IntPtr dict, IntPtr key);
+        [DllImport(CoreFoundation, EntryPoint = "CFStringCreateWithCString")] private static extern IntPtr MakeString(IntPtr alloc, string text, uint encoding);
+        [DllImport(CoreFoundation, EntryPoint = "CFRelease")] private static extern void Release(IntPtr cf);
         [DllImport(AppServices)] [return: MarshalAs(UnmanagedType.I1)] private static extern bool AXIsProcessTrusted();
         [DllImport(AppServices)] private static extern IntPtr AXUIElementCreateApplication(int pid);
         [DllImport(AppServices)] private static extern int AXUIElementCopyAttributeValue(IntPtr element, IntPtr attribute, out IntPtr value);
@@ -43,8 +48,7 @@ namespace Solin.Companion
         [DllImport(CoreFoundation)] private static extern IntPtr CFGetTypeID(IntPtr value);
         [DllImport(CoreFoundation)] private static extern IntPtr CFStringGetTypeID();
         [DllImport(CoreFoundation)] private static extern void CFRelease(IntPtr value);
-        private const uint Utf8 = 0x08000100, KeyDown = 10;
-        private const int CombinedSession = 0;
+        private const uint Utf8 = 0x08000100;
 
         // Password managers: nothing of theirs is read or pictured. Matched against the app's name, case ignored.
         internal static readonly string[] PrivateApps = { "1password", "bitwarden", "keychain access", "passwords", "lastpass", "dashlane", "keepass", "enpass", "proton pass", "nordpass" };
@@ -180,8 +184,10 @@ namespace Solin.Companion
         // Typing: a burst starts at the first key and ends four seconds after the last; one of eight seconds or more counts.
         private void Keys(DateTime now)
         {
-            double sinceKey;
-            try { sinceKey = CGEventSourceSecondsSinceLastEventType(CombinedSession, KeyDown); } catch (Exception) { return; }
+            // Your keys only: the ones she types into her notes are left out.
+            double? keyIdle = Mouse.KeyIdleSeconds();
+            if (!keyIdle.HasValue) return;
+            double sinceKey = keyIdle.Value;
             if (sinceKey < 1.2 && !typingSince.HasValue) typingSince = now.AddSeconds(-sinceKey);
             else if (sinceKey > 4 && typingSince.HasValue)
             {
@@ -296,6 +302,27 @@ namespace Solin.Companion
             string lower = text.ToLowerInvariant();
             foreach (string p in PrivateTitles) if (lower.Contains(p)) return true;
             return false;
+        }
+
+        // The app in front, its name and process id (null and 0 if it can't be read).
+        internal static (string name, int pid) FrontApp() { return Front(); }
+
+        // Whether the Mac's screen is locked or its display asleep: nothing to play with then.
+        internal static bool Locked()
+        {
+            if (!OperatingSystem.IsMacOS()) return false;
+            try
+            {
+                if (CGDisplayIsAsleep(CGMainDisplayID()) != 0) return true;
+                IntPtr session = CGSessionCopyCurrentDictionary();
+                if (session == IntPtr.Zero) return true;
+                IntPtr key = MakeString(IntPtr.Zero, "CGSSessionScreenIsLocked", 0x08000100);
+                bool locked = CFDictionaryContainsKey(session, key);
+                Release(key);
+                Release(session);
+                return locked;
+            }
+            catch (Exception) { return false; }
         }
 
         // The app in front: its name and process id.
