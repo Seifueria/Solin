@@ -1551,10 +1551,12 @@ namespace Solin.Companion
         // Her reflexes: the moment the Mac says something happened she shows it, no brain involved, mostly in her body and
         // now and then with an antic. Trouble in a window, you coming back, a long stretch in one app or flicking between
         // apps also get a proper look a few seconds later. One reflex every few seconds at most, none while she's busy.
-        private void Reflex(Timeline.Event e)
+        private void Reflex(Timeline.Event e) { Reflex(e, 0); }
+
+        private void Reflex(Timeline.Event e, int tries)
         {
             DateTime now = DateTime.Now;
-            switch (e.Kind)
+            if (tries == 0) switch (e.Kind)
             {
                 case Timeline.Kind.Error: SoonGlance("a window in " + e.App + " just got a title that looks like trouble: \"" + e.Text + "\""); break;
                 case Timeline.Kind.Back when e.Seconds >= 180: SoonGlance("they just came back to the Mac after " + Timeline.Span(e.Seconds) + " away"); break;
@@ -1569,7 +1571,13 @@ namespace Solin.Companion
             }
             bool busy = hidden || maskMode != null || thinking || runCard.Waiting || emote.Running || possess.Running || sky.Running || wake.IsVisible
                 || grab.IsVisible || typer.IsVisible || pointer.IsVisible || sprite.Holding;
-            if (busy || (now - lastReflex).TotalSeconds < 3.5) return;
+            if (busy || (now - lastReflex).TotalSeconds < 3.5)
+            {
+                // A playtest starting or stopping, or a new error, is worth waiting a moment for (up to 12 s).
+                if (e.Kind == Timeline.Kind.Studio && Timeline.StudioKind(e) is "play" or "stop" or "error" && tries < 8)
+                    DispatcherTimer.RunOnce(() => Reflex(e, tries + 1), TimeSpan.FromSeconds(1.5));
+                return;
+            }
             string did = null;
             switch (e.Kind)
             {
@@ -1629,6 +1637,9 @@ namespace Solin.Companion
                             sprite.Jitter(0.35);
                             sfx.Play("buzz");
                             did = "flinched at the Studio error";
+                            break;
+                        case "again":
+                            if (!sprite.Asleep && pick.NextDouble() < 0.4) { sprite.Flourish("cock"); did = "eyed the usual error"; }
                             break;
                         case "warning":
                             if (!sprite.Asleep && pick.NextDouble() < 0.3) { sprite.Flourish("cock"); did = "cocked her head at a warning"; }

@@ -472,6 +472,11 @@ def remark():
         return jsonify({"visible": None, "actions": [], "error": str(failure)[:300]})
     actions = on_current(actions, len(shots))
     studio.act(actions, hands)
+    if not visible and not quiet and studio.printed(actions):
+        # She put all she had to say in Studio's Output: she says it to them too.
+        visible = studio.printed(actions)
+        from core_ai.brains import persona
+        mood = persona.mood_of(visible)
     if seen or actions:
         # What she did about it goes with the note, so chat knows she did it.
         did = "; you did " + ", ".join(f"{a['kind']} {a['what'][:60]}" for a in actions) if actions else ""

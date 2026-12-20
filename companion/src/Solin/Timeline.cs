@@ -265,12 +265,13 @@ namespace Solin.Companion
                 "play" => "started a playtest of " + e.App + " in Roblox Studio",
                 "stop" => "stopped playtesting " + e.App,
                 "error" => "Roblox Studio's Output in " + e.App + " showed an error: \"" + what + "\"",
+                "again" => "the usual error came up again in " + e.App + ": \"" + what + "\"",
                 "warning" => "a warning in " + e.App + "'s Output: \"" + what + "\"",
                 _ => "something in Roblox Studio (" + e.Text + ")",
             };
         }
 
-        // The kind of a Studio event: open, close, play, stop, error or warning.
+        // The kind of a Studio event: open, close, play, stop, error, again (an error they've had before) or warning.
         internal static string StudioKind(Event e) { return e.Kind == Kind.Studio ? e.Text.Split(':')[0] : null; }
 
         internal static string Span(double seconds)

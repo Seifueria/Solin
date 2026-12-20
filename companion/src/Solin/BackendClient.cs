@@ -90,7 +90,7 @@ namespace Solin.Companion
         // story: what they've been doing the last few minutes, from the Mac itself; earlier: a picture of the first screen
         // from her replay, earlierAgo seconds old, to compare with; why: what prompted this glance, if anything did.
         // Roblox Studio, from the backend's own connection to it: (kind, place, text), kind one of open, close, play, stop,
-        // error, warning. Raised on a background task.
+        // error, again (an error seen twice before), warning. Raised on a background task.
         internal event Action<string, string, string> StudioEvent;
 
         // Why the last glance got nothing from her brain, when it failed (an expired Claude login, say); null when it didn't.
