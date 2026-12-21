@@ -25,8 +25,10 @@ Run from the repo root:  python3 -m server.companion_api
 Port: SOLIN_COMPANION_PORT, default 47831. Binds 127.0.0.1 only and rejects
 requests that carry an Origin header, so a web page cannot drive her.
 """
+import difflib
 import json
 import os
+import random
 import re
 import queue
 import sys
@@ -126,7 +128,7 @@ def broadcast(kind, data):
 # --- brains -------------------------------------------------------------------
 
 from core_ai import brains  # noqa: E402
-from core_ai.brains import bond, reminders  # noqa: E402
+from core_ai.brains import bond, persona, reminders  # noqa: E402
 
 brain = brains.make_brain()
 
@@ -309,16 +311,82 @@ def post_settings():
     return jsonify(settings_view())
 
 
+# A start-up hello takes a different angle each time, so they don't all come out the same.
+GREET_ANGLES = (
+    "something you got up to while you were switched off",
+    "a complaint about being shut away in the dark",
+    "a mischievous plan for the day",
+    "a sleepy, half-awake hello",
+    "a dramatic entrance, like a villain arriving",
+    "a teasing guess at what they're about to do",
+    "pretending you weren't waiting for them at all",
+    "something about the two of you",
+)
+# Started up again within this long of last talking (a restart): no second hello.
+QUIET_RESTART = 10 * 60
+last_angle = None
+
+
+def recent_greetings(count=6):
+    return [str(e.get("solin_visible") or "") for e in getattr(brain, "mem", None) or [] if e.get("user") == persona.GREETING][-count:]
+
+
+def words_of(line):
+    line = re.sub(r"^\s*(\[[^\]]*\]\s*)+", "", str(line or "").lower())
+    return re.sub(r"[^a-z' ]+", " ", line).split()
+
+
+def alike(line, others):
+    """Whether a line is too like one she said lately: the same first three words, or mostly the same words."""
+    mine = words_of(line)
+    if not mine:
+        return False
+    for other in others:
+        theirs = words_of(other)
+        if not theirs:
+            continue
+        if len(mine) >= 3 and mine[:3] == theirs[:3]:
+            return True
+        if difflib.SequenceMatcher(None, " ".join(mine), " ".join(theirs)).ratio() >= 0.62:
+            return True
+    return False
+
+
+# A hello that opens with the clock ("four twenty-one monday, ..."), the shape she kept falling into.
+CLOCK_OPENER = re.compile(r"^(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|noon|midnight|half past|quarter|\d)\b")
+
+
 @app.post("/greet")
 def greet():
-    """A one-line hello for the time of day, in her voice, shown and spoken like a reply."""
+    """A one-line hello, in her voice, shown and spoken like a reply. None when she was talking to them minutes ago."""
+    global last_angle
     data = request.get_json(silent=True) or {}
     sid, current = session(data.get("session_id"))
     now = datetime.now()
-    part = "morning" if now.hour < 12 else "afternoon" if now.hour < 18 else "evening" if now.hour < 23 else "late night"
-    context = bond.prompt_lines() + f"\nIt's {now.strftime('%A')} {part}, {now.strftime('%-I:%M %p').lower()}. They just started you up. Greet them in one short line of under twelve words, in your voice; no questions about tasks, no emoji."
     try:
-        visible, internal, mood = brain.reply("(you just came online)", context, sentences=1)
+        last = memory.load_state().get("last_interaction")
+        since = (now - datetime.fromisoformat(last)).total_seconds() if last else None
+    except (ValueError, TypeError, OSError):
+        since = None
+    if since is not None and since < QUIET_RESTART and not data.get("always"):
+        return jsonify({"visible": None, "skipped": "talked minutes ago"})
+    part = "morning" if now.hour < 12 else "afternoon" if now.hour < 18 else "evening" if now.hour < 23 else "late at night"
+    angle = random.choice([a for a in GREET_ANGLES if a != last_angle])
+    last_angle = angle
+    before = recent_greetings()
+    context = (bond.prompt_lines() + f"\nIt's {now.strftime('%A')} {part}. They just started you up. Greet them in one short line "
+               f"of under twelve words, in your voice; this time, {angle}. Don't start with the time or the day, and don't say "
+               "what time it is or how long they were gone. No questions about tasks, no emoji.")
+    if before:
+        context += (" Your last few hellos were: " + " / ".join(f'"{g}"' for g in before) +
+                    ". This one must sound nothing like them: other words, another shape.")
+    try:
+        visible, internal, mood = brain.reply(persona.GREETING, context, sentences=1)
+        if alike(visible, before) or CLOCK_OPENER.match(" ".join(words_of(visible))):
+            # Came out like the old ones anyway: once more, and only the second is kept.
+            if getattr(brain, "mem", None) and brain.mem[-1].get("user") == persona.GREETING:
+                brain.mem.pop()
+            visible, internal, mood = brain.reply(persona.GREETING, context + f' Not like "{visible}": something else entirely.', sentences=1)
     except Exception as failure:  # noqa: BLE001
         print(f"[companion_api] greet failed: {failure}", file=sys.stderr)
         return jsonify({"visible": None})
@@ -448,6 +516,10 @@ def remark():
     seen_before = [note for at, note in recent_seen if time.time() - at < 1800][-4:]
     if seen_before:
         context += "\nWhat you saw at your last glances, oldest first: " + "; ".join(seen_before)
+    said_before = [line for at, line in recent_remarks if time.time() - at < 3 * 3600][-6:]
+    if said_before:
+        context += ("\nLines you said at recent glances: " + " / ".join(f'"{line}"' for line in said_before) +
+                    ". Never repeat one, its opening words or its shape.")
     context += story_lines(data)
     context += studio.lines(hands=hands)
     why = plain(data.get("why"), 300)
@@ -475,17 +547,19 @@ def remark():
     if not visible and not quiet and studio.printed(actions):
         # She put all she had to say in Studio's Output: she says it to them too.
         visible = studio.printed(actions)
-        from core_ai.brains import persona
         mood = persona.mood_of(visible)
     if seen or actions:
         # What she did about it goes with the note, so chat knows she did it.
         did = "; you did " + ", ".join(f"{a['kind']} {a['what'][:60]}" for a in actions) if actions else ""
         recent_seen.append((time.time(), (seen or "something on their screen") + did))
         del recent_seen[:-12]
+    if visible and alike(visible, [line for at, line in recent_remarks if time.time() - at < 3 * 3600]):
+        # Too like something she said a little while ago: she keeps it to herself (what she does still happens).
+        visible = None
     if not visible:
         return jsonify({"visible": None, "seen": seen, "actions": actions})
     recent_remarks.append((time.time(), visible))
-    del recent_remarks[:-5]
+    del recent_remarks[:-10]
     s = set_mood(sid, mood if mood != "neutral" else current["mood"])
     return jsonify({"visible": visible, "mood": s["mood"], "audio": spoken(visible), "seen": seen, "actions": actions})
 

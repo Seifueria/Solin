@@ -77,9 +77,14 @@ def mood_of(text):
     return "neutral"
 
 
+# What a start-up hello is stored as (in place of something they said).
+GREETING = "(you just came online)"
+
+
 def history(mem, limit=50):
     out = []
-    for entry in mem[-limit:]:
+    # Her hellos at start-up aren't conversation, and shown a run of them she copies their shape: left out.
+    for entry in [e for e in mem if e.get("user") != GREETING][-limit:]:
         user = entry.get("user", "")
         solin = entry.get("solin_visible", "")
         # What she did with her hands, back in the same tags, so she remembers it and keeps the form.
