@@ -96,10 +96,10 @@ namespace Solin.Companion
         // Why the last glance got nothing from her brain, when it failed (an expired Claude login, say); null when it didn't.
         internal string RemarkError;
 
-        internal async Task<Reply?> Remark(List<ScreenShot.Shot> shots, bool hands, string story = null, ScreenShot.Shot earlier = null, double earlierAgo = 0, string why = null, bool play = false)
+        internal async Task<Reply?> Remark(List<ScreenShot.Shot> shots, bool hands, string story = null, ScreenShot.Shot earlier = null, double earlierAgo = 0, string why = null, bool play = false, bool bold = false)
         {
             object before = earlier == null ? null : new { path = earlier.Path, w = earlier.W, h = earlier.H, ago = (int)Math.Round(earlierAgo) };
-            using (JsonDocument doc = JsonDocument.Parse(await Post("/remark", new { session_id = sessionId, shots = ShotsBody(shots), hands, story, earlier = before, why, play })))
+            using (JsonDocument doc = JsonDocument.Parse(await Post("/remark", new { session_id = sessionId, shots = ShotsBody(shots), hands, story, earlier = before, why, play, bold })))
             {
                 JsonElement root = doc.RootElement;
                 RemarkError = root.TryGetProperty("error", out JsonElement er) && er.ValueKind == JsonValueKind.String ? er.GetString() : null;

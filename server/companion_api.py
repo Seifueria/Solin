@@ -259,7 +259,7 @@ def chat():
 
 
 CONFIG_PATH = os.path.join(ROOT, "data", "config.json")
-COMPANION_DEFAULTS = {"size": "full", "sounds": 0.5, "wander": 0.35, "sleep_after_min": 8, "break_after_min": 120, "replay": True}
+COMPANION_DEFAULTS = {"size": "full", "sounds": 0.5, "wander": 0.35, "sleep_after_min": 8, "break_after_min": 120, "replay": True, "mischief": 2}
 
 
 def read_config():
@@ -538,7 +538,8 @@ def remark():
                     "on that last picture.")
     quiet = bool(recent_remarks) and time.time() - recent_remarks[-1][0] < REMARK_GAP
     try:
-        visible, mood, seen, actions = brain.remark(image, context, quiet=quiet, hands=hands, play=bool(data.get("play")))
+        visible, mood, seen, actions = brain.remark(image, context, quiet=quiet, hands=hands, play=bool(data.get("play")),
+                                                  bold=bool(data.get("bold")))
     except Exception as failure:  # noqa: BLE001
         print(f"[companion_api] remark failed: {failure}", file=sys.stderr)
         return jsonify({"visible": None, "actions": [], "error": str(failure)[:300]})
