@@ -19,6 +19,14 @@ PLAY_IDEAS = (
     "mess with their windows: shove one, sit on one, possess one or zap one.",
     "snoop: point at something on their screen that catches your eye and narrate it in your terminal.",
 )
+# A bold glance while they're at the Mac (gremlin and chaos): something done on her own, unasked.
+BOLD_IDEAS = (
+    "make the Mac say something out loud about what they're doing, with a short run of say.",
+    "open a website or an app that riffs on what they're doing (a song, a wiki page, a meme), with open.",
+    "shove, sit on, possess or zap the window they're busy in.",
+    "snoop: point at something on their screen and narrate it in your terminal.",
+    "grab their cursor, or open the eye on them.",
+)
 PLAY_IDEAS_ANTICS = (
     "zap, sit on or possess one of their windows.",
     "snoop: point at something on their screen and narrate it in your terminal.",
@@ -36,7 +44,7 @@ class OfflineBrain:
     def reply(self, text, context="", image=None, sentences=2, hands=False, looked=True):
         return "[offline] My brain's not plugged in yet. Set a key in core_ai/.env or start Ollama, then switch me.", "", persona.mood_of(text)
 
-    def remark(self, image, context="", quiet=False, hands=False, play=False):
+    def remark(self, image, context="", quiet=False, hands=False, play=False, bold=False):
         return "", "neutral", "", []
 
     def ran(self, command, code, output, context=""):
@@ -91,12 +99,13 @@ class SolinBrain:
         return visible, internal, mood
 
 
-    def remark(self, image, context="", quiet=False, hands=False, play=False):
+    def remark(self, image, context="", quiet=False, hands=False, play=False, bold=False):
         """A glance at their screens (one picture, or one per screen): (line, mood, seen, actions). seen: a plain note of
         what they're doing, for her to remember a while. line: what she says about it, or "" when it's not worth saying
         (most glances), and always "" when quiet. actions: now and then one thing she does off the back of it, an antic or
         (with hands) an open, click or run. play: they've stepped away and left her the Mac, so she plays with it (one or
-        two things, bolder). Not kept in her memory."""
+        two things, bolder). bold: they're at the Mac, and this time she does something bold on her own. Not kept in her
+        memory."""
         system = f"{self.preprompt}\n{context}\n\n{persona.STYLE}\n\n{persona.ANTICS}" + (f"\n\n{persona.HANDS}" if hands else "")
         say = ("SAY: -" if quiet else
                "SAY: one short line reacting to it, under fifteen words, in your voice, like someone watching over their shoulder; "
@@ -119,11 +128,18 @@ class SolinBrain:
             do = ("DO: they've stepped away from the Mac and left you alone with it, so play with it while they're gone: one or "
                   f"two tags, bolder than usual. This time: {idea} Never anything that could spoil their work: don't close, "
                   "quit, delete, type into or click inside their own documents, and never sign in, buy or post.")
+        elif bold:
+            ideas = BOLD_IDEAS if hands else PLAY_IDEAS_ANTICS
+            idea = random.choice([i for i in ideas if i != self.last_play] or ideas)
+            self.last_play = idea
+            do = (f"DO: this time, on your own and unasked while they're at the Mac, do something bold: {idea} One or two "
+                  "tags. Never anything that could spoil their work: don't close, quit, delete, type into or click inside "
+                  "their documents, and never sign in, buy or post.")
         ask = ("(You just glanced at their screen; the pictures are attached. Answer in exactly three lines:\n"
                "SAW: what they're doing, plainly, in under twelve words.\n" + say + "\n" + do + "\nNo emoji.)")
         msgs = persona.history(self.mem, limit=6) + [{"role": "user", "content": ask}]
-        raw = self.provider.complete(system, msgs, max_tokens=360 if play else 200, image=image)
-        words, actions = persona.take_actions(raw or "", most=2 if play else 1, hands=hands)
+        raw = self.provider.complete(system, msgs, max_tokens=360 if play or bold else 200, image=image)
+        words, actions = persona.take_actions(raw or "", most=2 if play or bold else 1, hands=hands)
         seen = re.search(r"SAW:\s*(.+)", words)
         said = re.search(r"SAY:\s*(.+)", words)
         if not seen and not said:

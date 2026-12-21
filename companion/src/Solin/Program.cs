@@ -85,6 +85,12 @@ namespace Solin.Companion
         // Mischief (on unless turned off in settings): teleport chains, tugging your cursor, a fake "infection" terminal,
         // lightning round a window. Nothing that changes anything on the Mac.
         private bool mischief = true;
+        // How far she goes on her own: 0 tame (no mischief), 1 playful, 2 gremlin, 3 chaos. It scales how often she glances,
+        // how soon her hands get busy again, how restless her idle turns are, how often a glance turns into something bold
+        // while you're there, and how much she plays while you're away. A saved true is gremlin, false tame.
+        private int mischiefLevel = 2;
+        private static readonly double[] GlanceScale = { 1, 1, 0.6, 0.35 }, OwnHandsMinutes = { 3, 2, 1, 0.5 }, RestlessBonus = { 0, 0.15, 0.25, 0.35 }, BoldChance = { 0, 0, 0.3, 0.55 };
+        private static readonly int[] RestlessSeconds = { 30, 30, 24, 16 }, PlaysPerSpell = { 6, 8, 10, 14 };
         private InfectWindow infect;
         private int hopsLeft;
         // A screen hop asked for her terminal line on arrival (shown after the last hop of a chain).
@@ -94,7 +100,7 @@ namespace Solin.Companion
         private bool watchScreen = true, glanceRefused;
         private double watchEvery = 2;
         private DateTime nextGlance = DateTime.Now.AddMinutes(2);
-        private readonly DispatcherTimer glanceTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(60) };
+        private readonly DispatcherTimer glanceTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
         // What you've been doing, as the Mac tells it, and her replay of the last five minutes of your screens. Her reflexes
         // run off the first; her glances take both along.
         private readonly Timeline timeline = new Timeline();
@@ -1257,12 +1263,12 @@ namespace Solin.Companion
         private void AwayTick(double idle)
         {
             if (idle < AwayAfter) { if (idle < 5) playsThisSpell = 0; return; }
-            if (idle >= SleepAfter - 20 || playing || writing || DateTime.Now < nextPlay || playsThisSpell >= 8) return;
+            if (idle >= SleepAfter - 20 || playing || writing || DateTime.Now < nextPlay || playsThisSpell >= PlaysPerSpell[mischiefLevel]) return;
             bool busy = hidden || maskMode != null || thinking || runCard.Waiting || sprite.Asleep || bubble.IsVisible || card.IsVisible || typer.IsVisible
                 || emote.Running || possess.Running || sky.Running || wake.IsVisible || grab.IsVisible || pointer.IsVisible || sprite.Holding || agentState == "needs_you";
             if (busy || timeline.Private || Timeline.Locked()) return;
             bool rush = Environment.GetEnvironmentVariable("SOLIN_DEBUG_AWAY") != null;
-            nextPlay = DateTime.Now.AddSeconds(rush ? 15 + pick.NextDouble() * 10 : 35 + pick.NextDouble() * 40);
+            nextPlay = DateTime.Now.AddSeconds(rush ? 15 + pick.NextDouble() * 10 : mischiefLevel >= 3 ? 18 + pick.NextDouble() * 17 : mischiefLevel == 2 ? 30 + pick.NextDouble() * 30 : 35 + pick.NextDouble() * 40);
             playsThisSpell++;
             bool look = watchScreen && !glanceRefused && ScreenShot.Allowed() && pick.NextDouble() < 0.6;
             if (timeline.Debug || rush) Console.WriteLine("[away] " + DateTime.Now.ToString("HH:mm:ss") + " away " + Timeline.Span(idle) + ", play " + playsThisSpell + ": " + (look ? "a look and a go" : "an antic"));
@@ -1379,7 +1385,7 @@ namespace Solin.Companion
                 || sky.Running || wake.IsVisible || grab.IsVisible || typer.IsVisible || (chat.IsVisible && chat.IsActive) || (!forced && agentState == "needs_you");
             if (rush && busy) Console.WriteLine("[idle] busy");
             // While a Claude session is at work she's a little less restless (she's watching it), not still.
-            if (busy || (!rush && !sure && pick.NextDouble() > 0.45 + (mischief ? 0.15 : 0) + sprite.Wanderlust * 0.5 - (agentState == "working" ? 0.15 : 0))) return;
+            if (busy || (!rush && !sure && pick.NextDouble() > 0.45 + RestlessBonus[mischiefLevel] + sprite.Wanderlust * 0.5 - (agentState == "working" ? 0.15 : 0))) return;
             int hour = now.Hour;
             bool night = hour >= 20 || hour < 6;
             System.Collections.Generic.List<(double weight, string what, Func<bool> act)> options = new System.Collections.Generic.List<(double, string, Func<bool>)>
@@ -1578,7 +1584,7 @@ namespace Solin.Companion
             double? idle = Mouse.IdleSeconds();
             bool busy = hidden || maskMode != null || thinking || runCard.Waiting || sprite.Asleep || bubble.IsVisible || card.IsVisible || typer.IsVisible || agentState == "needs_you";
             if (!now && (busy || !idle.HasValue || idle.Value > 45)) return;
-            nextGlance = DateTime.Now.AddMinutes(watchEvery * (0.7 + pick.NextDouble() * 0.6));
+            nextGlance = DateTime.Now.AddMinutes(watchEvery * GlanceScale[mischiefLevel] * (0.7 + pick.NextDouble() * 0.6));
             System.Collections.Generic.List<ScreenShot.Shot> shots = await CaptureForHands();
             if (shots.Count == 0)
             {
@@ -1608,6 +1614,9 @@ namespace Solin.Companion
                 string story = timeline.Story();
                 string why = glanceWhy;
                 glanceWhy = null;
+                // Gremlin and chaos: now and then, on an ordinary glance, she does something bold on her own while you're there.
+                bool bold = !play && why == null && pick.NextDouble() < BoldChance[mischiefLevel];
+                if (debug && bold) Console.WriteLine("[glance] going bold");
                 double unlike = 0;
                 Replay.Frame then = replayOn ? Replay.Earlier(shots[0].Area, TimeSpan.FromSeconds(40), out unlike) : null;
                 if (then != null)
@@ -1620,7 +1629,7 @@ namespace Solin.Companion
                 if (debug) Console.WriteLine("[glance] why: " + (why ?? "(on the clock)") + "; earlier picture: " + (then == null ? "none" : Timeline.Span(earlierAgo) + " ago, " + (unlike * 100).ToString("0") + "% different") + "\n[glance] story:\n" + story);
                 System.Diagnostics.Stopwatch took = System.Diagnostics.Stopwatch.StartNew();
                 if (debug && play) Console.WriteLine("[glance] playing while they're away");
-                got = await backend.Remark(shots, handsOn, story, earlier, earlierAgo, why, play);
+                got = await backend.Remark(shots, handsOn, story, earlier, earlierAgo, why, play, bold);
                 if (debug) Console.WriteLine("[glance] brain took " + took.ElapsedMilliseconds + " ms");
             }
             catch (Exception e) { if (debug) Console.WriteLine("[glance] failed: " + e.Message); }
@@ -1873,7 +1882,17 @@ namespace Solin.Companion
         {
             if (c.TryGetProperty("sounds", out System.Text.Json.JsonElement so)) sfx.Level = so.GetDouble();
             if (c.TryGetProperty("wander", out System.Text.Json.JsonElement wa)) sprite.Wanderlust = wa.GetDouble();
-            if (c.TryGetProperty("mischief", out System.Text.Json.JsonElement mi)) mischief = mi.ValueKind != System.Text.Json.JsonValueKind.False;
+            if (c.TryGetProperty("mischief", out System.Text.Json.JsonElement mi))
+            {
+                mischiefLevel = mi.ValueKind switch
+                {
+                    System.Text.Json.JsonValueKind.False => 0,
+                    System.Text.Json.JsonValueKind.Number => Math.Clamp((int)Math.Round(mi.GetDouble()), 0, 3),
+                    _ => 2,
+                };
+                mischief = mischiefLevel >= 1;
+                if (Environment.GetEnvironmentVariable("SOLIN_DEBUG_IDLE") != "1") skyTimer.Interval = TimeSpan.FromSeconds(RestlessSeconds[mischiefLevel]);
+            }
             if (c.TryGetProperty("hands", out System.Text.Json.JsonElement ha)) handsOn = ha.ValueKind != System.Text.Json.JsonValueKind.False;
             if (c.TryGetProperty("watch_screen", out System.Text.Json.JsonElement ws)) watchScreen = ws.ValueKind != System.Text.Json.JsonValueKind.False;
             if (c.TryGetProperty("watch_every_min", out System.Text.Json.JsonElement we) && we.ValueKind == System.Text.Json.JsonValueKind.Number) watchEvery = Math.Max(1, we.GetDouble());
@@ -2227,10 +2246,16 @@ namespace Solin.Companion
                     continue;
                 }
                 if (!handsOn) continue;
+                // Her own idea to open something, write or click: not while you're typing (it would take the keys from you).
+                if (own && kind is "open" or "write" or "click" && Mouse.KeyIdleSeconds() is double keys && keys < 4)
+                {
+                    Console.WriteLine("[hands] " + kind + " held back: they're typing");
+                    continue;
+                }
                 if (own && kind != "shove")
                 {
                     if (DateTime.Now < nextOwnHands && Environment.GetEnvironmentVariable("SOLIN_DEBUG_IDLE") != "1") { Console.WriteLine("[hands] " + kind + " skipped, too soon after the last"); continue; }
-                    nextOwnHands = DateTime.Now.AddMinutes(playing ? 0.5 : 2);
+                    nextOwnHands = DateTime.Now.AddMinutes(playing ? Math.Min(0.5, OwnHandsMinutes[mischiefLevel]) : OwnHandsMinutes[mischiefLevel]);
                 }
                 if (Environment.GetEnvironmentVariable("SOLIN_DEBUG_HANDS") == "1") Console.WriteLine("[hands] " + kind + " " + what + (own ? " (own)" : ""));
                 // Testing: say what she would do and do none of it.

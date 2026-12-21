@@ -45,7 +45,9 @@ namespace Solin.Companion
         private readonly NumericUpDown breakAfter = new NumericUpDown { Minimum = 0, Maximum = 600, Increment = 10, Width = 110, FormatString = "0", FontFamily = TalkLook.Mono, FontSize = 12 };
         private readonly CheckBox mini = new CheckBox { Content = Mono("Start in mini form", 11, TalkLook.Ink) };
         private readonly CheckBox login = new CheckBox { Content = Mono("Open at login", 11, TalkLook.Ink) };
-        private readonly CheckBox mischief = new CheckBox { Content = Mono("Mischief: cursor tugs, fake hacks, hop chains", 11, TalkLook.Ink), IsChecked = true };
+        // How far she goes on her own: tame (no mischief), playful, gremlin, chaos. Saved as 0 to 3.
+        private static readonly string[] MischiefNames = { "tame", "playful", "gremlin", "chaos" };
+        private readonly ComboBox mischief = new ComboBox { Width = 170, FontFamily = TalkLook.Mono, FontSize = 11, ItemsSource = MischiefNames, SelectedIndex = 2 };
         private readonly CheckBox hands = new CheckBox { Content = Mono("Hands: she opens, clicks and runs things on her own", 11, TalkLook.Ink), IsChecked = true };
         private readonly CheckBox watch = new CheckBox { Content = Mono("Glance at my screen for things to say", 11, TalkLook.Ink), IsChecked = true };
         private readonly CheckBox replay = new CheckBox { Content = Mono("Replay: keep my last 5 minutes of screen (deleted as it goes)", 11, TalkLook.Ink), IsChecked = true };
@@ -132,7 +134,8 @@ namespace Solin.Companion
             solinSection.Children.Add(replays);
             solinSection.Children.Add(mini);
             solinSection.Children.Add(login);
-            solinSection.Children.Add(mischief);
+            solinSection.Children.Add(Row("Mischief", mischief));
+            ToolTip.SetTip(mischief, "tame: no mischief. playful: some. gremlin: glances and does things on her own more. chaos: all the time.");
             solinSection.Children.Add(hands);
             solinSection.Children.Add(watch);
             solinSection.Children.Add(replay);
@@ -264,7 +267,9 @@ namespace Solin.Companion
                 breakAfter.Value = c.TryGetProperty("break_after_min", out JsonElement bk) ? (decimal)bk.GetDouble() : 120;
                 mini.IsChecked = c.TryGetProperty("size", out JsonElement sz) && sz.GetString() == "mini";
                 login.IsChecked = LoginItem.Enabled;
-                mischief.IsChecked = !(c.TryGetProperty("mischief", out JsonElement mi) && mi.ValueKind == JsonValueKind.False);
+                mischief.SelectedIndex = c.TryGetProperty("mischief", out JsonElement mi)
+                    ? mi.ValueKind switch { JsonValueKind.False => 0, JsonValueKind.Number => Math.Clamp((int)Math.Round(mi.GetDouble()), 0, 3), _ => 2 }
+                    : 2;
                 hands.IsChecked = !(c.TryGetProperty("hands", out JsonElement ha) && ha.ValueKind == JsonValueKind.False);
                 watch.IsChecked = !(c.TryGetProperty("watch_screen", out JsonElement ws) && ws.ValueKind == JsonValueKind.False);
                 replay.IsChecked = !(c.TryGetProperty("replay", out JsonElement rp) && rp.ValueKind == JsonValueKind.False);
@@ -289,7 +294,7 @@ namespace Solin.Companion
                     sleep_after_min = (double)(sleepAfter.Value ?? 8), break_after_min = (double)(breakAfter.Value ?? 120),
                     size = mini.IsChecked == true ? "mini" : "full",
                     login = login.IsChecked == true,
-                    mischief = mischief.IsChecked == true,
+                    mischief = Math.Max(0, mischief.SelectedIndex),
                     hands = hands.IsChecked == true,
                     watch_screen = watch.IsChecked == true,
                     replay = replay.IsChecked == true,
