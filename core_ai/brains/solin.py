@@ -15,13 +15,11 @@ PLAY_IDEAS = (
     "write them a little note with write, something to find when they're back: what you got up to, a joke, a dare.",
     "open an app or a website you're curious about with open (a song, a strange wiki page, the weather, a game), "
     "and say what you think of it.",
-    "make the Mac say something out loud with a short run of say.",
     "mess with their windows: shove one, sit on one, possess one or zap one.",
     "snoop: point at something on their screen that catches your eye and narrate it in your terminal.",
 )
 # A bold glance while they're at the Mac (gremlin and chaos): something done on her own, unasked.
 BOLD_IDEAS = (
-    "make the Mac say something out loud about what they're doing, with a short run of say.",
     "open a website or an app that riffs on what they're doing (a song, a wiki page, a meme), with open.",
     "shove, sit on, possess or zap the window they're busy in.",
     "snoop: point at something on their screen and narrate it in your terminal.",
